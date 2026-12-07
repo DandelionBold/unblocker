@@ -1,0 +1,16 @@
+{"tasks": [
+  {"key": "OPS-7", "title": "Firewall rule for the mail server", "state": "outside", "expected": "2026-12-02"},
+  {"key": "APP-1", "title": "Tenant table", "state": "closed"},
+  {"key": "APP-2", "title": "Tenant API", "state": "mine", "assignee": "kamal", "estimate_hours": 10, "done_pct": 50, "depends_on": ["APP-1"]},
+  {"key": "APP-3", "title": "Tenant screen", "estimate_hours": 6, "depends_on": ["APP-2"]},
+  {"key": "APP-4", "title": "Audit log", "estimate_hours": 4, "depends_on": ["APP-1"], "importance": "high"},
+  {"key": "APP-5", "title": "Tenant reports", "estimate_hours": 8, "parts": 2, "depends_on": ["APP-3", "APP-4"]},
+  {"key": "APP-6", "title": "Mail settings", "estimate_hours": 3, "depends_on": ["OPS-7"], "due": "2026-12-04"},
+  {"key": "APP-7", "title": "Old export", "state": "cancelled"},
+  {"key": "APP-8", "title": "Export cleanup", "estimate_hours": 2, "depends_on": ["APP-7"]}
+],
+"parameters": {"start": "2026-11-30 9:00 AM", "hours_per_day": 8, "day_start": "9:00 AM",
+  "working_days": ["Mon","Tue","Wed","Thu","Fri"], "developers": 2, "in_hand": 1, "reviewers": 1,
+  "review_hours": {"low": 0.5, "typical": 1, "high": 3},
+  "merge_wait_hours": {"low": 0.5, "typical": 1, "high": 8},
+  "estimate_factor": {"low": 0.8, "typical": 1, "high": 2}, "parts_start": "after_merge", "seed": 1}}

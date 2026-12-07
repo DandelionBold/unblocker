@@ -1,0 +1,8 @@
+Summary,Issue key,Issue id,Issue Type,Status,Status Category,Assignee,Original Estimate,Custom field (Story Points),Inward issue link (Blocks),Inward issue link (Blocks),Outward issue link (Blocks),Inward issue link (Relates),Sprint
+Billing,AB-1,10001,Epic,To Do,To Do,,,,,,,,Sprint 4
+Billing schema,AB-2,10002,Task,Done,Done,Kamal Nady,28800,,,,AB-3,,Sprint 3
+Money type and rounding rules,AB-3,10003,Task,In Progress,In Progress,Omar Haddad,21600,,AB-2,,,,Sprint 4
+Price book table,AB-4,10004,Story,To Do,To Do,Kamal Nady,,5,AB-3,,AB-6,AB-9,Sprint 4
+Price book API,AB-5,10005,Story,Selected for Development,To Do,,43200,,AB-3,AB-4,,,Sprint 4
+Invoice screen,AB-6,10006,Story,Waiting for Design,,Sara Nasr,14400,,,,,,Sprint 5
+Tax report,AB-7,10007,Task,To Do,To Do,,,,AB-5,AB-404,,,Sprint 5

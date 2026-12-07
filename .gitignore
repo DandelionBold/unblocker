@@ -1,0 +1,6 @@
+out/
+__pycache__/
+*.pyc
+# your own exports stay on your machine; only the example is kept
+*.csv
+!examples/*.csv

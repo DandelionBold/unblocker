@@ -278,6 +278,8 @@ def _change_words(delta, axis):
 def end_bound(graph, cpm_result, n=None):
     if graph['reviewers'] is not None:
         return None
+    if graph['params'].get('start_when', 'merged') != 'merged':
+        return None
     axis = graph['axis']
     D = axis.minutes_per_day
     devs = graph['developers']
@@ -377,6 +379,7 @@ def developer_curve(tasks, params, n_max=None):
     graph = base['graph']
     axis = graph['axis']
     T = base['cpm']['end']['minute']
+    written = params.get('start_when', 'merged') != 'merged'
     given = params['developers']
     tracks = _tracks_of(graph, params)
     curves = []
@@ -402,8 +405,9 @@ def developer_curve(tasks, params, n_max=None):
                 row['change_days'] = days_text(end - rows[-1]['end'], axis)
                 row['later'] = end > rows[-1]['end']
             rows.append(row)
-        curves.append(_curve_summary(track, current, top, rows, T, axis))
-    return {'problems': base['problems'], 'floor': {'minute': T, 'text': finish_text(axis, T)}, 'curves': curves}
+        curves.append(_curve_summary(track, current, top, rows, None if written else T, axis))
+    floor = None if written else {'minute': T, 'text': finish_text(axis, T)}
+    return {'problems': base['problems'], 'floor': floor, 'curves': curves}
 
 def _curve_summary(track, current, top, rows, T, axis):
     ok = [r for r in rows if r['end'] is not None]
@@ -419,7 +423,7 @@ def _curve_summary(track, current, top, rows, T, axis):
     best = min(ok, key=lambda r: (r['end'], r['n']))
     out['stops_helping_at'] = stops
     out['best'] = best['n']
-    out['limit_reached'] = best['end'] == T
+    out['limit_reached'] = T is not None and best['end'] == T
     where = '' if track is None else ' who take %s' % track
     who = 'developers' + where
     out['text'] = 'The plan ends earliest with %s%s: %s.' % (plural(best['n'], 'developer'), where, best['end_text'])
@@ -427,6 +431,8 @@ def _curve_summary(track, current, top, rows, T, axis):
         out['text'] += ' That is the critical path limit; more developers cannot end it sooner.'
     elif best['n'] == ok[-1]['n'] and len(ok) > 1:
         out['text'] += ' One more developer still helps at %d, so a larger team may end it sooner.' % top
+    elif T is None:
+        out['text'] += ' More developers (up to %d) do not end it sooner.' % top
     else:
         out['text'] += ' More developers (up to %d) do not end it sooner; the critical path alone would allow %s.' % (top, finish_text(axis, T))
     for prev, r in zip(ok, ok[1:]):

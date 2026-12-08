@@ -11,14 +11,15 @@
 # You should have received a copy of the GNU Affero General Public License along with this
 # program. If not, see <https://www.gnu.org/licenses/>.
 import json
+from datetime import date as _date, timedelta as _delta
 from fractions import Fraction
 from .bottleneck_core import bottlenecks
 from .calendar_core import finish_text, make_axis, round_half_up
-from .graph_core import count_paths, reduce_for_drawing
-from .schedule_core import next_up
+from .graph_core import build_graph, count_paths, read_events, reduce_for_drawing
+from .schedule_core import _day_text as day_text, build_schedule, next_up
 from .score_core import explain_all
-from .shapes import has_errors, load_parameters, load_tasks, natural_key, problem
-from .simulate_core import simulate
+from .shapes import QUIET_DEFAULTS, has_errors, load_parameters, load_tasks, natural_key, problem
+from .simulate_core import add_runs, average_paces, next_run, pace_held, simulate
 from .split_core import apply_splits, decide_splits, shaping_of, split_summary
 from .text_core import clock_text, date_text, days_text, plural
 from .whatif_core import compare_rules, developer_curve, plain_plan, same_moment, team_sizes
@@ -65,8 +66,12 @@ def load_input(tasks_data, params_data=None, fmt='json', overrides=None):
     tasks, problems = load_tasks(tasks_data, fmt)
     params, found = load_parameters(raw)
     return (tasks, params, problems + found)
+_PLAIN_TYPES = frozenset((str, int, float, bool, dict, list))
 
 def _clean(value):
+    t = type(value)
+    if t is str or t is int or t is bool or (value is None):
+        return value
     if isinstance(value, dict):
         return {str(k): _clean(v) for k, v in value.items() if _is_data(v)}
     if isinstance(value, (list, tuple)):
@@ -78,7 +83,7 @@ def _clean(value):
     return value
 
 def _is_data(v):
-    return v is None or isinstance(v, (dict, list, tuple, str, int, float, bool))
+    return type(v) in _PLAIN_TYPES or v is None or isinstance(v, (dict, list, tuple, str, int, float, bool))
 
 def plan_json(plan):
     return json.dumps(_clean(plan), sort_keys=True, ensure_ascii=False, separators=(',', ':'))
@@ -129,7 +134,14 @@ def _graph_out(graph, ranked, cpm_result, schedule, problems=()):
     return {'tasks': out, 'drawing_links': reduce_for_drawing(graph), 'paths_total': paths['total'], 'levels': 1 + max((f['level'] for f in info.values()), default=-1)}
 
 def _schedule_out(schedule):
-    return {'end': schedule['end'], 'parts': schedule['parts'], 'tasks': schedule['tasks'], 'developers': schedule['developers'], 'reviewers': schedule['reviewers'], 'limited_reviewers': schedule['limited_reviewers']}
+    out = {'end': schedule['end'], 'parts': schedule['parts'], 'tasks': schedule['tasks'], 'developers': schedule['developers'], 'reviewers': schedule['reviewers'], 'limited_reviewers': schedule['limited_reviewers']}
+    for name in ('all_written', 'all_merged'):
+        if name in schedule:
+            out[name] = schedule[name]
+    return out
+
+def _printed(params, velocity=False):
+    return {k: v for k, v in params.items() if k not in QUIET_DEFAULTS or v != QUIET_DEFAULTS[k] or (velocity and k == 'pace_spread')}
 
 def _team_table(tasks, params, base, forecast, extra, runs):
     curve = developer_curve(tasks, params, n_max=None if extra is None else _current(params) + extra)
@@ -163,6 +175,9 @@ def _team_table(tasks, params, base, forecast, extra, runs):
         out.append(c)
     return {'problems': curve['problems'], 'floor': curve['floor'], 'curves': out, 'runs': None if forecast is None or runs == 0 else runs or forecast['runs']}
 
+def _velocity_team(graph):
+    return any((p.get('velocity') is not None for p in list(graph['developers']) + list(graph['reviewers'] or ())))
+
 def _current(params):
     given = params['developers']
     if isinstance(given, dict):
@@ -176,12 +191,36 @@ def _people_count(graph):
     def rows(people, role):
         out = []
         for p in people:
-            out.append({'id': p['id'], 'role': role, 'kind': p.get('kind') or 'person', 'hours_per_day': p['hours_per_day'], 'days_off': list(p.get('days_off') or []), 'tracks': list(p.get('tracks') or []), 'speed': p.get('speed', 1), 'in_hand': p.get('in_hand') if role == 'developer' else None})
+            row = {'id': p['id'], 'role': role, 'kind': p.get('kind') or 'person', 'hours_per_day': p['hours_per_day'], 'days_off': list(p.get('days_off') or []), 'tracks': list(p.get('tracks') or []), 'speed': p.get('speed', 1), 'in_hand': p.get('in_hand') if role == 'developer' else None}
+            if p.get('velocity') is not None:
+                row['velocity'] = p['velocity']
+                row['speed'] = float(p['speed']) if role == 'developer' else 1
+                if p.get('review_minutes') is not None:
+                    row['review_minutes'] = p['review_minutes']
+            out.append(row)
         return out
     people = rows(graph['developers'], 'developer')
     if graph['reviewers'] is not None:
-        people += rows(graph['reviewers'], 'reviewer')
-    return {'developers': [d['id'] for d in graph['developers']], 'reviewers': None if graph['reviewers'] is None else [r['id'] for r in graph['reviewers']], 'people': people}
+        by_id = {row['id']: row for row in people}
+        for p, row in zip(graph['reviewers'], rows(graph['reviewers'], 'reviewer')):
+            mine = by_id.get(p['id'])
+            if mine is None:
+                people.append(row)
+                continue
+            mine['role'] = 'joker'
+            mine['review_velocity'] = p.get('velocity')
+            mine['review_minutes'] = p.get('review_minutes')
+            mine['first'] = p.get('first') or 'review'
+            if p.get('from_setting'):
+                mine['reviews_when_free'] = True
+    for row in people:
+        pace = (graph.get('paces') or {}).get(row['id'])
+        if pace:
+            row['pace'] = pace
+    out = {'developers': [d['id'] for d in graph['developers']], 'reviewers': None if graph['reviewers'] is None else [r['id'] for r in graph['reviewers']], 'people': people}
+    if 'areas' in graph:
+        out['areas'] = graph['areas']
+    return out
 
 def _counts(tasks, graph):
     states = {}
@@ -197,6 +236,8 @@ def _percentiles_of(plan):
 def _summary(plan, axis):
     if not plan['counts']['open']:
         return ['There is no open task to plan.']
+    if 'all_merged' in plan['schedule']:
+        return _summary_named(plan, axis)
     sched = plan['schedule']['end']
     T = plan['cpm']['end']
     lines = ['With %s the plan ends %s.' % (plural(len(plan['team']['developers']), 'developer'), sched['text'])]
@@ -209,10 +250,102 @@ def _summary(plan, axis):
     lines.append('No team size can end it before %s: that is the critical path.' % T['text'])
     return lines
 
+def _summary_named(plan, axis):
+    sched = plan['schedule']
+    team = plan['team']
+    D = axis.minutes_per_day
+    who = plural(len(team['developers']), 'writer')
+    if team['reviewers'] is not None:
+        free = sum((1 for p in team['people'] if p.get('reviews_when_free')))
+        who += ' and %s' % plural(len(team['reviewers']) - free, 'reviewer')
+        if free:
+            if free == len(team['developers']):
+                said = 'the writer also reviews' if free == 1 else 'the writers also review'
+            else:
+                said = '%s of the writers also %s' % (_num(free), 'reviews' if free == 1 else 'review')
+            who += ' (%s when they have nothing to write)' % said
+    written, merged = (sched['all_written'], sched['all_merged'])
+    lines = ['With %s, all code is written %s and all is merged %s.' % (who, written['text'], merged['text'])]
+    fc = plan.get('forecast')
+    if fc and fc.get('all_merged'):
+        said = ['by %s in %d%% of the runs' % (fc['all_merged']['p%d' % p]['text'], p) for p in _percentiles_of(plan)]
+        lines.append('Allowing for what could happen: all merged %s.' % ', '.join(said))
+    whys = [t.get('why') or {} for t in sched['tasks'].values()]
+    began = [w for w in whys if w.get('held_by') is not None]
+    held = sum((1 for w in began if w['held_by'] == 'writer'))
+    if began and 2 * held >= len(began):
+        lines.append("The writers' pace sets the day all code is written: %s of the %s tasks still to start could start earlier than they do and wait for a free writer." % (format(held, ','), format(len(began), ',')))
+    else:
+        lines.append('The order of the work sets the day all code is written: most tasks start the moment the code before them is written.')
+    gap = merged['minute'] - written['minute']
+    if gap >= D:
+        rate = ''
+        paces = [p.get('review_velocity') if p['role'] == 'joker' else p.get('velocity') for p in team['people'] if p['role'] in ('reviewer', 'joker') and (not p.get('reviews_when_free'))]
+        if paces and all((v is not None for v in paces)):
+            total = sum((Fraction(str(v)) for v in paces))
+            rate = ' (the reviewers pass %s reviews a working day together' % _num(total)
+            if any((p.get('reviews_when_free') for p in team['people'])):
+                rate += ', more when the writers have nothing to write'
+            rate += ')'
+        lines.append('The review rate sets the day all is merged: reviews go on %s after the last code is written%s.' % (plural(gap // D, 'working day'), rate))
+    else:
+        lines.append('The writing sets the day all is merged: the last merge follows the last code within a working day.')
+    target = target_line(plan, axis)
+    if target is not None:
+        lines.append(target['text'])
+    return lines
+
+def target_line(plan, axis):
+    params = plan['parameters']
+    each = params.get('target_per_week')
+    review_each = params.get('review_target_per_week')
+    if each is None and review_each is None:
+        return None
+    days = len(params['working_days'])
+    merged = plan['schedule'].get('all_merged')
+    spent = None if merged is None else Fraction(merged['minute'] - axis.t0, axis.minutes_per_day)
+    per_day = None if not spent or spent <= 0 else Fraction(plan['counts']['open']) / spent
+    out = {'each': None, 'writers': None, 'team_week': None, 'reviews_a_day': None, 'merged_week': None}
+    texts = []
+    if each is not None:
+        writers = len({t['owner'] for t in plan['schedule']['tasks'].values() if t.get('owner') is not None})
+        team_week = Fraction(str(each)) * writers
+        a_day = team_week / days
+        rate = None if per_day is None else per_day * days
+        text = 'The target is %s a week each: %s a week for %s, %s reviews a working day.' % (_num(Fraction(str(each))), _num(team_week), plural(writers, 'writer'), _num(a_day))
+        if rate is not None:
+            text += ' The plan merges about %s a week.' % _num(Fraction(round_half_up(rate)))
+        texts.append(text)
+        out.update({'each': each, 'writers': writers, 'team_week': _num(team_week), 'reviews_a_day': _num(a_day), 'merged_week': None if rate is None else round_half_up(rate)})
+    if review_each is not None:
+        team = plan['team']
+        rows = [p for p in team['people'] if p['role'] in ('reviewer', 'joker') and (not p.get('reviews_when_free'))]
+        reviewers = len(rows)
+        r_week = Fraction(str(review_each)) * reviewers
+        r_day = r_week / days
+        paces = [((p.get('pace') or {}).get('reviews') or {}).get('used', p.get('review_velocity') if p['role'] == 'joker' else p.get('velocity')) for p in rows]
+        if paces and all((v is not None for v in paces)):
+            passing = sum((Fraction(str(v)) for v in paces))
+        else:
+            passing = per_day
+        text = "The reviewers' target is %s a week each: %s a week for %s, %s a working day." % (_num(Fraction(str(review_each))), _num(r_week), plural(reviewers, 'reviewer'), _num(r_day))
+        if passing is not None:
+            text += ' They pass %s a working day.' % _num(Fraction(round_half_up(passing * 10), 10))
+        texts.append(text)
+        out.update({'review_each': review_each, 'reviewers': reviewers, 'review_team_week': _num(r_week), 'review_a_day': _num(r_day), 'review_pass_a_day': None if passing is None else _num(Fraction(round_half_up(passing * 10), 10))})
+    out['text'] = ' '.join(texts)
+    return out
+
+def _num(x):
+    x = Fraction(x)
+    if x.denominator == 1:
+        return str(x.numerator)
+    return ('%.2f' % float(x)).rstrip('0').rstrip('.')
+
 def line_check(decisions, params, line=None, tasks=None):
     return ([], {'name': None, 'given': False, 'checked': [], 'warnings': 0})
 
-def make_plan(tasks_data, params_data=None, fmt='json', overrides=None, runs=None, team_runs=None, extra_developers=3, rules_runs=0, previous=None, line=None):
+def make_plan(tasks_data, params_data=None, fmt='json', overrides=None, runs=None, team_runs=None, extra_developers=3, rules_runs=0, previous=None, line=None, what_moved=False, add_to=None):
     tasks, params, problems = load_input(tasks_data, params_data, fmt, overrides)
     if has_errors(problems):
         return {'version': VERSION, 'ok': False, 'problems': problems}
@@ -233,16 +366,214 @@ def make_plan(tasks_data, params_data=None, fmt='json', overrides=None, runs=Non
     order = explain_all(base['scores'], ranked)
     forecast = None
     if runs != 0:
-        forecast = simulate(graph, ranked, params, runs=runs, plain=schedule)
+        first = next_run(add_to, schedule['end']['minute'], params['seed'])
+        forecast = simulate(graph, ranked, params, runs=runs, plain=schedule, what_moved=what_moved, first_run=first)
+        if first:
+            forecast = add_runs(axis, add_to, forecast)
         problems = problems + forecast['problems']
-    plan = {'version': VERSION, 'ok': True, 'problems': problems, 'parameters': params, 'tasks_in': tasks, 'team': _people_count(graph), 'counts': _counts(tasks, graph), 'graph': _graph_out(graph, ranked, c, schedule, problems), 'cpm': {k: c[k] for k in ('end', 'parts', 'tasks', 'blockers', 'critical_paths', 'critical_paths_count')}, 'order': order, 'schedule': _schedule_out(schedule), 'next_up': next_up(schedule, order), 'bottlenecks': bottlenecks(graph, c, schedule, params, tasks=tasks, scores=base['scores'], simulation=forecast), 'forecast': forecast, 'splits': split_summary(decisions, params), 'line': line_checked}
-    plan['team_table'] = _team_table(tasks, params, base, forecast, extra_developers, 0 if runs == 0 else team_runs)
+    plan = {'version': VERSION, 'ok': True, 'problems': problems, 'parameters': _printed(params, _velocity_team(graph)), 'tasks_in': tasks, 'team': _people_count(graph), 'counts': _counts(tasks, graph), 'graph': _graph_out(graph, ranked, c, schedule, problems), 'cpm': {k: c[k] for k in ('end', 'parts', 'tasks', 'blockers', 'critical_paths', 'critical_paths_count')}, 'order': order, 'schedule': _schedule_out(schedule), 'next_up': next_up(schedule, order), 'bottlenecks': bottlenecks(graph, c, schedule, params, tasks=tasks, scores=base['scores'], simulation=forecast), 'forecast': forecast, 'splits': split_summary(decisions, params), 'line': line_checked}
+    plan['team_table'] = None if _velocity_team(graph) else _team_table(tasks, params, base, forecast, extra_developers, 0 if runs == 0 else team_runs)
     plan['rules'] = compare_rules(tasks, params, runs=rules_runs) if rules_runs else None
     last = max(schedule['end']['minute'], c['end']['minute'])
     plan['axis'] = _axis_out(axis, params, last)
     plan['summary'] = _summary(plan, axis)
+    if (params.get('target_per_week') is not None or params.get('review_target_per_week') is not None) and 'all_merged' in plan['schedule']:
+        plan['target'] = target_line(plan, axis)
     plan['drift'] = drift(previous, plan) if previous else None
+    history = params.get('pace_history')
+    if history and 'events' in history:
+        plan['team']['returns'] = returns_of(history)
+    arrivals = arrivals_of(tasks, graph, params)
+    if arrivals is not None:
+        plan['arrivals'] = arrivals
+    if history and any((row.get('low') is not None for pace in (graph.get('paces') or {}).values() for row in pace.values())):
+        plan['range'] = range_of(graph, params, ranked, schedule)
+    if arrivals is not None and 'all_merged' in plan['schedule']:
+        growth = growth_of(plan, schedule, axis)
+        if growth is not None:
+            plan['growth'] = growth
+            if growth['text']:
+                plan['summary'].append(growth['text'])
     return _clean(plan)
+
+def returns_of(history):
+    r = read_events(history)
+    end = _date.fromisoformat(history['measured_on'])
+    full = [w for w in r['weeks'] if _date.fromisoformat(w) + _delta(days=7) <= end]
+
+    def row(moves, repeats):
+        return {'moves': moves, 'repeats': repeats, 'share': float(round_half_up(Fraction(repeats * 100, moves))) / 100 if moves else None}
+    people, team = ({}, {})
+    for kind in ('written', 'reviewed'):
+        got = r['returns'][kind]
+        for pid in sorted(got, key=natural_key):
+            people.setdefault(pid, {})[kind] = row(*got[pid])
+        team[kind] = row(sum((v[0] for v in got.values())), sum((v[1] for v in got.values())))
+    return {'weeks': [full[0], full[-1]] if full else None, 'team': team, 'people': {p: people[p] for p in sorted(people, key=natural_key)}}
+ARRIVAL_WEEKS = 8
+
+def arrivals_of(tasks, graph, params):
+    history = params.get('pace_history') or {}
+    extra = history.get('created') or {}
+    days = {t['key']: t.get('created') or extra.get(t['key']) for t in tasks}
+    days = {k: d for k, d in days.items() if d}
+    if not days:
+        return None
+    through = history.get('measured_on') or graph['axis'].day0.isoformat()
+    end = _date.fromisoformat(through)
+    last = end - _delta(days=(end.weekday() + 1) % 7)
+    open_keys = {k for k in graph['order'] if graph['tasks'][k]['kind'] == 'open'}
+    weeks = []
+    for i in range(ARRIVAL_WEEKS, 0, -1):
+        w = last - _delta(days=7 * i)
+        lo, hi = (w.isoformat(), (w + _delta(days=7)).isoformat())
+        inside = [k for k, d in days.items() if lo <= d < hi]
+        weeks.append({'week': lo, 'created': len(inside), 'open': sum((1 for k in inside if k in open_keys))})
+    return {'through': through, 'weeks': weeks, 'dated': len(days), 'open_dated': sum((1 for k in days if k in open_keys))}
+
+def range_of(graph, params, ranked, schedule):
+
+    def days(s):
+        return {name: s.get(name) for name in ('all_written', 'all_merged')}
+    factors, weeks = average_paces(graph, params)
+    s = build_schedule(graph, ranked, params, {'pace': factors})
+    axis = graph['axis']
+    written = max([x['handover'] for x in s['parts'].values() if x['handover'] is not None] or [axis.t0])
+    merged = s['end']['minute']
+    average = {'all_written': {'minute': written, 'text': day_text(axis, written, True)}, 'all_merged': {'minute': merged, 'text': day_text(axis, merged, True)}}
+    return {'plan': days(schedule), 'average': average, 'weeks': weeks, 'held': pace_held(graph, params)}
+GROWTH_WEEKS = 4
+
+def growth_of(plan, schedule, axis):
+    arrivals = plan.get('arrivals')
+    if not arrivals or not arrivals['weeks']:
+        return None
+    last = arrivals['weeks'][-GROWTH_WEEKS:]
+    created = Fraction(sum((w['created'] for w in last)), len(last))
+    week = len(plan['parameters']['working_days']) * axis.minutes_per_day
+    t0 = axis.t0
+    ends = {}
+    for pid, x in schedule['parts'].items():
+        k = x['task']
+        h = x['handover']
+        ends.setdefault(k, []).append(h)
+    done = sorted((max(hs) for hs in ends.values() if all((h is not None for h in hs)) and max(hs) > t0))
+    span = min(GROWTH_WEEKS * week, done[-1] - t0 if done else 0)
+    if span <= 0:
+        return None
+    written = Fraction(sum((1 for d in done if d <= t0 + span)) * week, span)
+
+    def tenth(x):
+        r = Fraction(round_half_up(x * 10), 10)
+        return int(r) if r.denominator == 1 else float(r)
+    out = {'weeks': [w['week'] for w in last], 'created_a_week': tenth(created), 'written_a_week': tenth(written), 'net_a_week': tenth(created - written), 'plan_weeks': tenth(Fraction(span, week))}
+    out['text'] = None
+    if created > written:
+        out['text'] = 'The list grew by %s a week over the last %s: no end day means anything unless that stops.' % (_num(Fraction(str(out['net_a_week']))), plural(len(last), 'week'))
+    return out
+CHANGES = [('reviewer_more', 'One more reviewer', "Plan again with one more reviewer, at the reviewers' mean pace."), ('writers_review', 'Writers also review', "Every writer also reviews when they have nothing to write, at the reviewers' mean pace."), ('writers_review_off', 'Only the reviewers review', 'The writers no longer review when they have nothing to write: only the reviewers review.'), ('frees_most', 'Review first what frees the most', 'The reviewers take first the review whose merge lets the most work go on.'), ('after_merge', 'Start only after the merge', 'A task starts only when everything before it is merged, not when it is written.')]
+
+def _person_in(p):
+    out = {k: v for k, v in p.items() if v is not None and k not in ('review_minutes',)}
+    if out.get('velocity') is not None:
+        out.pop('speed', None)
+    return out
+
+def _params_in(plan):
+    raw = dict(plan['parameters'])
+    for name in ('developers', 'reviewers'):
+        if isinstance(raw.get(name), list):
+            raw[name] = [_person_in(p) for p in raw[name]]
+    return raw
+
+def _mean_review_pace(reviewers, plan=None):
+    used = {}
+    for row in ((plan or {}).get('team') or {}).get('people') or ():
+        r = ((row.get('pace') or {}).get('reviews') or {}).get('used')
+        if r is not None:
+            used[row['id']] = r
+    paces = [Fraction(str(r['velocity'] if r.get('velocity') is not None else used[r['id']])) for r in reviewers if r.get('velocity') is not None or r['id'] in used]
+    if not paces:
+        return None
+    m = sum(paces, Fraction(0)) / len(paces)
+    return int(m) if m.denominator == 1 else float(m)
+
+def _changed(plan, name):
+    raw = _params_in(plan)
+    devs, revs = (raw.get('developers'), raw.get('reviewers'))
+    if isinstance(revs, int) and (not isinstance(revs, bool)):
+        revs = [{'id': r} for r in (plan.get('team') or {}).get('reviewers') or []]
+    if name == 'reviewer_more':
+        if revs is None:
+            return None
+        team = plan.get('team') or {}
+        taken = {p['id'] for p in revs} | set(team.get('developers') or []) | set(team.get('reviewers') or [])
+        i = 1
+        while 'reviewer-%d' % i in taken:
+            i += 1
+        extra = {'id': 'reviewer-%d' % i}
+        pace = _mean_review_pace(revs, plan)
+        if pace is not None:
+            extra['velocity'] = pace
+        raw['reviewers'] = revs + [extra]
+    elif name == 'writers_review':
+        if revs is None or raw.get('writers_review'):
+            return None
+        team = plan.get('team') or {}
+        named = {r['id'] for r in revs}
+        if not [d for d in team.get('developers') or [] if d not in named]:
+            return None
+        raw['writers_review'] = True
+    elif name == 'writers_review_off':
+        if not raw.get('writers_review'):
+            return None
+        raw['writers_review'] = False
+        raw.pop('writers_review_pace', None)
+    elif name == 'frees_most':
+        if revs is None or raw.get('review_order', 'first_come') == 'frees_most':
+            return None
+        raw['review_order'] = 'frees_most'
+    elif name == 'after_merge':
+        if raw.get('start_when', 'merged') != 'written':
+            return None
+        raw['start_when'] = 'merged'
+    else:
+        raise ValueError('no such change: %s' % name)
+    return raw
+
+def changes_for(plan):
+    if not plan.get('ok'):
+        return []
+    return [c for c in CHANGES if _changed(plan, c[0]) is not None]
+
+def try_change(plan, name):
+    raw = _changed(plan, name)
+    if raw is None:
+        return None
+    tasks = plan['tasks_in']
+    params, problems = load_parameters(raw)
+    if has_errors(problems):
+        return {'version': VERSION, 'ok': False, 'problems': problems}
+    graph = build_graph(tasks, params)
+    if not graph['ok']:
+        return {'version': VERSION, 'ok': False, 'problems': problems + graph['problems']}
+    ranked = [e['key'] for e in sorted(plan['order'], key=lambda e: e['rank'])]
+    schedule = build_schedule(graph, ranked, params)
+    rows = {}
+    for k, row in plan['graph']['tasks'].items():
+        row = dict(row)
+        s = schedule['tasks'].get(k)
+        if s is not None:
+            row.update({'scheduled_owner': s['owner'], 'start': s['start'], 'done': s['done'], 'start_text': s['start_text'], 'done_text': s['done_text']})
+        rows[k] = row
+    label = next((x[1] for x in CHANGES if x[0] == name))
+    out = {'version': VERSION, 'ok': True, 'problems': problems + graph['problems'], 'parameters': _printed(params, _velocity_team(graph)), 'team': _people_count(graph), 'counts': _counts(tasks, graph), 'cpm': {'end': plan['cpm']['end']}, 'schedule': _schedule_out(schedule), 'forecast': None, 'team_table': None, 'change': {'name': name, 'label': label}}
+    last = max(schedule['end']['minute'], plan['cpm']['end']['minute'])
+    out['axis'] = _axis_out(graph['axis'], params, last)
+    out = _clean(out)
+    out['graph'] = dict(plan['graph'], tasks=rows)
+    out['summary'] = _summary(out, graph['axis'])
+    return out
 
 def _axis_of(plan):
     return make_axis(plan['parameters'])

@@ -10,6 +10,7 @@
 #
 # You should have received a copy of the GNU Affero General Public License along with this
 # program. If not, see <https://www.gnu.org/licenses/>.
+from datetime import date as _date, timedelta as _delta
 import heapq
 from fractions import Fraction
 from .calendar_core import make_axis, mins, release_minute, round_half_up
@@ -85,9 +86,11 @@ def resolve_team(started, params):
     else:
         reviewers = [_person(pid, params) for pid in _numbered('reviewer', reviewers, {d['id'] for d in developers})]
     if reviewers is not None:
-        both = sorted({d['id'] for d in developers} & {r['id'] for r in reviewers}, key=natural_key)
-        if both:
-            problems.append(problem('error', 'E_PERSON_TWICE', both, '%s %s named as a developer and as a reviewer. One person cannot build and review in the same minute, so the plan would be wrong: name them once, as a developer or as a reviewer.' % (', '.join(both), 'is' if len(both) == 1 else 'are')))
+        by_id = {d['id']: d for d in developers}
+        for r in reviewers:
+            d = by_id.get(r['id'])
+            if d is not None:
+                r['hours_per_day'], r['days_off'] = (d['hours_per_day'], list(d['days_off']))
     return (developers, reviewers, problems)
 
 def may_take(person, track):
@@ -243,11 +246,16 @@ def build_graph(tasks, params):
         for p in built:
             parts[p['id']] = p
         info[key]['parts'] = [p['id'] for p in built]
+    written_rule = params.get('start_when', 'merged') == 'written'
+    review_waits = {}
     for key in graph['order']:
         if not info[key]['started']:
             continue
         for b in list(info[key]['preds']):
-            problems.append(problem('warning', 'W_STARTED_BEFORE_BLOCKER', [key, b], '%s is already started but depends on %s, which is not done yet; the plan does not wait for %s.' % (key, b, b)))
+            if written_rule and info[b]['kind'] == 'open':
+                review_waits.setdefault(key, []).append(b)
+            if not (written_rule and _written(info[b], parts)):
+                problems.append(problem('warning', 'W_STARTED_BEFORE_BLOCKER', [key, b], '%s is already started but depends on %s, which is not done yet; the plan does not wait for %s.' % (key, b, b)))
             info[b]['succs'].remove(key)
         info[key]['preds'] = []
     started_owned = [{'key': k, 'owner': info[k]['owner'], 'track': info[k]['track']} for k in graph['order'] if info[k]['owner'] is not None]
@@ -255,6 +263,10 @@ def build_graph(tasks, params):
     problems.extend(team_problems)
     if has_errors(problems):
         return graph
+    graph['paces'] = apply_paces(developers, reviewers, params, problems)
+    if params.get('writers_review') and reviewers is not None:
+        reviewers = writers_review(developers, reviewers, params, graph['paces'])
+    _velocities(developers, reviewers, open_tasks, info, parts)
     by_id = {d['id']: d for d in developers}
     no_developer = []
     no_reviewer = []
@@ -312,6 +324,10 @@ def build_graph(tasks, params):
     for pid in parts:
         part_succs[pid].sort(key=lambda e: part_key[e[0]])
         part_preds[pid].sort(key=lambda e: part_key[e[0]])
+    if written_rule:
+        graph['review_waits'] = review_waits
+    if params.get('hand_out') == 'areas':
+        graph['areas'] = areas_of(tasks, info, developers)
     graph.update({'ok': True, 'parts': parts, 'part_succs': part_succs, 'part_preds': part_preds, 'developers': developers, 'reviewers': reviewers, 'near_critical_minutes': mins(params['near_critical_hours'])})
     graph['topo'] = _kahn(graph['order'], lambda k: info[k]['preds'], lambda k: info[k]['succs'], nk.get)
     graph['part_order'] = _kahn(sorted(parts, key=part_key.get), lambda p: part_preds[p], lambda p: [j for j, _ in part_succs[p]], part_key.get)
@@ -324,6 +340,264 @@ def build_graph(tasks, params):
         for i, k in enumerate(keys):
             info[k]['order_in_level'] = i
     return graph
+
+def areas_of(tasks, info, developers):
+    team = {d['id'] for d in developers}
+    out = {}
+    for t in tasks:
+        area = t['track']
+        if area is None:
+            continue
+        row = out.setdefault(area, {'owners': [], 'named': {}, 'open': 0, 'nobody': 0})
+        if t['assignee'] is not None:
+            row['named'][t['assignee']] = row['named'].get(t['assignee'], 0) + 1
+        facts = info.get(t['key'])
+        if facts is not None and facts['kind'] == 'open':
+            row['open'] += 1
+            if facts['assignee'] is None and facts['owner'] is None:
+                row['nobody'] += 1
+    for area, row in out.items():
+        total = sum(row['named'].values())
+        mine = sorted(((n, p) for p, n in row['named'].items() if p in team), key=lambda x: (-x[0], natural_key(x[1])))
+        owners = [p for n, p in mine if 3 * n >= total]
+        if mine and mine[0][1] not in owners:
+            owners.insert(0, mine[0][1])
+        row['owners'] = sorted(owners, key=natural_key)
+        row['named'] = {p: row['named'][p] for p in sorted(row['named'], key=natural_key)}
+    return {a: out[a] for a in sorted(out, key=natural_key)}
+PACE_STRIP_WEEKS = 8
+
+def _working_days_in(week, params):
+    first = _date.fromisoformat(week)
+    names = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
+    holidays = set(params.get('holidays') or ())
+    days = (first + _delta(days=i) for i in range(7))
+    return sum((1 for d in days if names[d.weekday()] in params['working_days'] and d.isoformat() not in holidays))
+
+def _short(x):
+    r = Fraction(round_half_up(Fraction(x) * 100), 100)
+    return int(r) if r.denominator == 1 else float(r)
+BULK_FACTOR = 10
+BULK_DAY_LEAST = 100
+BULK_WEEK_LEAST = 50
+RANGE_WEEKS_LEAST = 3
+SMALL_PACE = Fraction(1, 5)
+
+def _middle(values):
+    v = sorted(values)
+    if not v:
+        return Fraction(0)
+    mid = len(v) // 2
+    return Fraction(v[mid]) if len(v) % 2 else (Fraction(v[mid - 1]) + Fraction(v[mid])) / 2
+
+def _bulk(counts, least):
+    out = set()
+    for k, n in counts.items():
+        others = [m for j, m in counts.items() if j != k]
+        if others and n >= least and (n > BULK_FACTOR * _middle(others)):
+            out.add(k)
+    return out
+
+def _sunday(day):
+    return day - _delta(days=(day.weekday() + 1) % 7)
+
+def read_events(history):
+    end = history['measured_on']
+    events = [e for e in history['events'] if e['day'] < end]
+    weeks = list(history.get('weeks') or ())
+    if not weeks and events:
+        w, last = (_sunday(_date.fromisoformat(events[0]['day'])), _sunday(_date.fromisoformat(end)))
+        while w <= last:
+            weeks.append(w.isoformat())
+            w += _delta(days=7)
+    out = {'measured_on': end, 'weeks': weeks, 'written': {}, 'reviewed': {}, 'bulk': [], 'returns': {'written': {}, 'reviewed': {}}}
+    full_end = _date.fromisoformat(end)
+    full = {w for w in weeks if _date.fromisoformat(w) + _delta(days=7) <= full_end}
+
+    def week_of(day):
+        best = None
+        for w in weeks:
+            if w <= day:
+                best = w
+        return best if best is not None and _date.fromisoformat(best) + _delta(days=7) > _date.fromisoformat(day) else None
+    for kind in ('written', 'reviewed'):
+        mine = [e for e in events if e['kind'] == kind]
+        per_day = {}
+        for e in mine:
+            per_day.setdefault(e['who'], {}).setdefault(e['day'], 0)
+            per_day[e['who']][e['day']] += 1
+        set_aside = set()
+        for who in sorted(per_day, key=natural_key):
+            for day in sorted(_bulk(per_day[who], BULK_DAY_LEAST)):
+                set_aside.add((who, day))
+                out['bulk'].append({'who': who, 'kind': kind, 'day': day, 'count': per_day[who][day]})
+        seen = {}
+        for e in mine:
+            if (e['who'], e['day']) in set_aside:
+                continue
+            before = seen.get(e['key'])
+            first = before is None or (before[0] == e['day'] and e['who'] not in before[1])
+            if before is None or before[0] != e['day']:
+                seen[e['key']] = before = (e['day'], set()) if before is None else before
+            before[1].add(e['who'])
+            w = week_of(e['day'])
+            if w is None:
+                continue
+            row = out[kind].setdefault(e['who'], {}).setdefault(w, {'count': 0, 'repeats': 0})
+            row['count' if first else 'repeats'] += 1
+            if w in full:
+                r = out['returns'][kind].setdefault(e['who'], [0, 0])
+                r[0] += 1
+                r[1] += 0 if first else 1
+    out['bulk'].sort(key=lambda b: (b['day'], b['kind'], natural_key(b['who'])))
+    return out
+
+def weekly_history(history):
+    if 'events' in history:
+        out = read_events(history)
+        out['bulk_weeks'] = {'written': {}, 'reviewed': {}}
+        return out
+    end = _date.fromisoformat(history['measured_on'])
+    full = [w for w in history['weeks'] if _date.fromisoformat(w) + _delta(days=7) <= end]
+    out = dict(history, bulk_weeks={'written': {}, 'reviewed': {}})
+    for kind in ('written', 'reviewed'):
+        for pid, mine in (history.get(kind) or {}).items():
+            found = _bulk({w: mine.get(w, {}).get('count', 0) for w in full}, BULK_WEEK_LEAST)
+            if found:
+                out['bulk_weeks'][kind][pid] = found
+    return out
+
+def measure_pace(history, kind, pid, params, n_weeks=1):
+    if not history:
+        return None
+    h = history if 'bulk_weeks' in history else weekly_history(history)
+    if pid not in (h.get(kind) or {}):
+        return None
+    mine = h[kind][pid]
+    end = _date.fromisoformat(h['measured_on'])
+    full = [w for w in h['weeks'] if _date.fromisoformat(w) + _delta(days=7) <= end and _working_days_in(w, params) > 0]
+    if not full:
+        return None
+    left_out = h['bulk_weeks'][kind].get(pid, set())
+    clean = [w for w in full if w not in left_out]
+
+    def count(w):
+        return mine.get(w, {}).get('count', 0)
+
+    def rate(w):
+        return Fraction(count(w), _working_days_in(w, params))
+    span = clean[-n_weeks:]
+    mean = _middle([rate(w) for w in span])
+    source = 'measured'
+    if mean == 0:
+        earlier = [w for w in clean if count(w) > 0]
+        if earlier:
+            span, mean, source = ([earlier[-1]], rate(earlier[-1]), 'earlier_week')
+    rates = [rate(w) for w in clean if count(w) > 0]
+    known = len(rates) >= RANGE_WEEKS_LEAST
+    out = {'measured': _short(mean) if mean > 0 else None, 'count': sum((count(w) for w in span)), 'week': span[0] if span else None, 'weeks': [[w, count(w)] for w in full[-PACE_STRIP_WEEKS:]], 'source': source, 'low': _short(min(rates)) if known else None, 'high': _short(max(rates)) if known else None, 'range_weeks': len(rates)}
+    if len(span) > 1:
+        out['span_weeks'] = len(span)
+    if left_out:
+        out['bulk_weeks'] = [[w, count(w)] for w in full if w in left_out]
+    return out
+
+def apply_paces(developers, reviewers, params, problems):
+    history = params.get('pace_history')
+    h = weekly_history(history) if history else None
+    n = params.get('pace_weeks') or 1
+    at = params.get('pace_at')
+    out = {}
+    if history and n > 1:
+        problems.append(problem('warning', 'W_PACE_MEDIAN', [], 'Each measured pace is the middle value of the last %d clean full weeks, not their mean, so one odd week does not set it.' % n))
+    if h:
+        said = ['%s %s %s in the week of %s' % (pid, kind, w[1], w[0]) for kind in ('written', 'reviewed') for pid in sorted(h['bulk_weeks'][kind], key=natural_key) for w in [[x, h[kind][pid].get(x, {}).get('count', 0)] for x in sorted(h['bulk_weeks'][kind][pid])]]
+        said += ['%s %s %s on %s' % (b['who'], b['kind'], b['count'], b['day']) for b in h.get('bulk') or ()]
+        if said:
+            problems.append(problem('warning', 'W_PACE_BULK', [], "Far above the person's own other %s, so left out of the pace as a bulk change (at least %d in a %s and more than %d times the middle of their others): %s." % ('days' if 'events' in history else 'weeks', BULK_DAY_LEAST if 'events' in history else BULK_WEEK_LEAST, 'day' if 'events' in history else 'week', BULK_FACTOR, '; '.join(said))))
+    no_range, small = ([], [])
+    for people, kind, name in ((developers, 'written', 'writes'), (reviewers or (), 'reviewed', 'reviews')):
+        measures = {p['id']: measure_pace(h, kind, p['id'], params, n) for p in people}
+        found = [Fraction(str(m['measured'])) for m in measures.values() if m and m['measured'] is not None]
+        slowest = _short(min(found)) if found else None
+        for p in people:
+            m = measures[p['id']]
+            measured = None if m is None else m['measured']
+            given = p.get('velocity') is not None
+            source = None if m is None else m['source']
+            if not given and measured is not None:
+                p['velocity'] = measured
+                if at and m['low'] is not None:
+                    p['velocity'] = m[at]
+            elif not given and h and (slowest is not None):
+                p['velocity'], source = (slowest, 'slowest')
+            forced = given and measured is not None and (Fraction(str(p['velocity'])) != Fraction(str(measured)))
+            did = 'wrote' if kind == 'written' else 'passed in review'
+            if source == 'earlier_week' and (not given):
+                problems.append(problem('warning', 'W_PACE_FROM_EARLIER_WEEK', [], '%s %s nothing in the weeks measured, so their %s pace is their own most recent clean week with a count, the week of %s (%s): %s a working day.' % (p['id'], did, 'writing' if kind == 'written' else 'review', m['week'], m['count'], measured)))
+            elif source == 'slowest':
+                problems.append(problem('warning', 'W_PACE_FROM_SLOWEST', [], '%s has no %s measured in any clean week, so they are planned at the slowest measured pace of the people who %s: %s a working day.' % (p['id'], 'writing' if kind == 'written' else 'review', 'write' if kind == 'written' else 'review', slowest)))
+            elif m is not None and measured is None and (not given):
+                problems.append(problem('warning', 'W_PACE_NOTHING_MEASURED', [], "%s %s nothing in the weeks measured, and nobody's %s pace is measured: they are planned as with no pace." % (p['id'], did, 'writing' if kind == 'written' else 'review')))
+            if not given and measured is not None and (Fraction(str(measured)) <= SMALL_PACE):
+                small.append('%s (%s, %s a working day)' % (p['id'], 'writing' if kind == 'written' else 'review', measured))
+            if m is not None and m['low'] is None and (not given):
+                no_range.append('%s (%s, %d)' % (p['id'], 'writing' if kind == 'written' else 'review', m['range_weeks']))
+            if m is None and p.get('velocity') is None:
+                continue
+            row = {'used': p.get('velocity'), 'measured': measured, 'forced': forced}
+            if m is not None:
+                row.update({k: v for k, v in m.items() if k != 'measured'})
+            if source == 'slowest':
+                row['source'] = 'slowest'
+            out.setdefault(p['id'], {})[name] = row
+    if small:
+        problems.append(problem('warning', 'W_PACE_VERY_SMALL', [], 'Measured at a very small pace (one task in a five-day week or less), so the plan gives them almost nothing: %s.' % ', '.join(small)))
+    if no_range:
+        problems.append(problem('warning', 'W_PACE_RANGE_UNKNOWN', [], 'Fewer than %d clean weeks with a count, so the range of their pace is not known yet (clean weeks in brackets): %s.' % (RANGE_WEEKS_LEAST, ', '.join(no_range))))
+    return out
+
+def writers_mean_pace(reviewers):
+    paces = [Fraction(str(r['velocity'])) for r in reviewers if r.get('velocity') is not None]
+    if not paces:
+        return None
+    m = sum(paces, Fraction(0)) / len(paces)
+    return int(m) if m.denominator == 1 else float(m)
+
+def writers_review(developers, reviewers, params, paces):
+    named = {r['id'] for r in reviewers}
+    given = params.get('writers_review_pace')
+    pace = given if given is not None else writers_mean_pace(reviewers)
+    out = list(reviewers)
+    for d in developers:
+        if d['id'] in named:
+            continue
+        r = {'id': d['id'], 'kind': d.get('kind') or 'person', 'tracks': list(d.get('tracks') or []), 'hours_per_day': d['hours_per_day'], 'days_off': list(d.get('days_off') or []), 'speed': 1, 'in_hand': d['in_hand'], 'first': 'write', 'from_setting': True}
+        if pace is not None:
+            r['velocity'] = pace
+            paces.setdefault(d['id'], {})['reviews'] = {'used': pace, 'measured': None, 'forced': False, 'from_setting': 'given' if given is not None else 'mean'}
+        out.append(r)
+    out.sort(key=lambda r: natural_key(r['id']))
+    return out
+
+def _written(facts, parts):
+    return facts['kind'] == 'open' and all((parts[p]['state'] in ('with_reviewer', 'accepted') for p in facts['parts']))
+
+def _velocities(developers, reviewers, open_tasks, info, parts):
+    to_write = []
+    for t in open_tasks:
+        own = [parts[p] for p in info[t['key']]['parts']]
+        if any((p['state'] in ('waiting', 'mine', 'returned') for p in own)):
+            to_write.append(sum((Fraction(p['E']) * Fraction(str(p['tf'])) for p in own)))
+    mean = sum(to_write, Fraction(0)) / len(to_write) if to_write else Fraction(0)
+    for d in developers:
+        if d.get('velocity') is None:
+            continue
+        day = mins(d['hours_per_day'])
+        d['speed'] = Fraction(str(d['velocity'])) * mean / day if mean > 0 and day > 0 else 1
+    for r in reviewers or ():
+        if r.get('velocity') is not None:
+            r['review_minutes'] = max(1, round_half_up(Fraction(mins(r['hours_per_day'])) / Fraction(str(r['velocity']))))
 
 def _kahn(nodes, preds_of, succs_of, sort_key):
     waiting = {n: len(preds_of(n)) for n in nodes}

@@ -19,7 +19,7 @@ import sys
 from . import version_text
 from .backtest_core import backtest, backtest_markdown
 from .brief import render_brief
-from .importers import from_history, from_jira_csv, history_parameters
+from .importers import from_history, from_jira_csv, history_parameters, status_mapping
 from .plan import VERSION as PLAN_VERSION, load_input, make_plan, plan_json
 from .report import render
 from .shapes import has_errors, natural_key
@@ -137,8 +137,17 @@ def _changes(values):
         out.append(change)
     return out
 
+def _whole(x):
+    return int(x) if isinstance(x, float) and x == int(x) else x
+
 def _overrides(args):
-    out = {'developers': _developers(getattr(args, 'developers', None)), 'seed': getattr(args, 'seed', None), 'start': getattr(args, 'start', None)}
+    out = {'developers': _developers(getattr(args, 'developers', None)), 'seed': getattr(args, 'seed', None), 'start': getattr(args, 'start', None), 'reviewers': getattr(args, 'reviewers', None), 'review_order': getattr(args, 'review_order', None), 'review_wait_limit_days': getattr(args, 'review_wait_days', None), 'start_when': getattr(args, 'start_when', None), 'hand_out': getattr(args, 'hand_out', None), 'review_target_per_week': _whole(getattr(args, 'review_target_per_week', None)), 'writers_review': True if getattr(args, 'writers_review', False) else None, 'writers_review_pace': _whole(getattr(args, 'writers_review_pace', None))}
+    where = getattr(args, 'pace_history', None)
+    if where:
+        history = read_json(where)
+        if not isinstance(history, dict):
+            raise Trouble('--pace-history %s is not a pace history (an object with measured_on, weeks, written and reviewed, or with measured_on and events).' % where)
+        out['pace_history'] = history
     return {k: v for k, v in out.items() if v is not None}
 
 def _say(lines, out):
@@ -257,11 +266,34 @@ def cmd_next(args, out):
 def cmd_import_jira(args, out):
     text = read_text(args.export)
     rows = list(csv.reader(io.StringIO(text.lstrip('\ufeff'))))
-    tasks, notes, people = from_jira_csv(rows, link=args.link, hours_per_point=args.hours_per_point, keep_epics=args.keep_epics)
+    try:
+        statuses = status_mapping(args.status)
+    except ValueError as e:
+        raise Trouble(str(e))
+    if args.reviewers is not None and args.reviewers < 1:
+        raise Trouble('--reviewers takes a number of people, 1 or more; leave it out for no reviewer.')
+    if args.review_hours is not None and args.review_hours < 0:
+        raise Trouble('--review-hours takes hours, 0 or more.')
+    tasks, notes, people = from_jira_csv(rows, link=args.link, hours_per_point=args.hours_per_point, keep_epics=args.keep_epics, statuses=statuses, area=args.area)
     _say(notes, out)
     body = {'tasks': tasks}
+    params = {}
     if people and (not args.no_team):
-        body['parameters'] = {'developers': [{'id': who} for who in people]}
+        params['developers'] = [{'id': who} for who in people]
+    if args.reviewers is not None:
+        params['reviewers'] = args.reviewers
+    if args.review_hours is not None:
+        params['review_hours'] = args.review_hours
+    if args.review_order is not None:
+        params['review_order'] = args.review_order
+    if args.review_wait_days is not None:
+        params['review_wait_limit_days'] = args.review_wait_days
+    if args.start_when is not None:
+        params['start_when'] = args.start_when
+    if args.hand_out is not None:
+        params['hand_out'] = args.hand_out
+    if params:
+        body['parameters'] = params
     write_text(args.out, json.dumps(body, indent=1, sort_keys=True, ensure_ascii=False) + '\n')
     out.write('Wrote %s.\n' % args.out)
     return OK
@@ -295,12 +327,24 @@ def parser():
     p.add_argument('--version', action='version', version=version_text(), help='print the name of the tool, its version and who made it')
     sub = p.add_subparsers(dest='command', required=True, metavar='command', title='commands', description='Run a command with --help to see its own settings.')
 
+    def review_args(q):
+        q.add_argument('--review-order', dest='review_order', choices=('first_come', 'frees_most'), help='which waiting review a free reviewer takes: first_come (the default) or frees_most, the one whose merge lets the most waiting tasks start')
+        q.add_argument('--review-wait-days', dest='review_wait_days', type=int, metavar='N', help='with frees_most: every N working days a review waits counts like freeing one more task; smaller means older reviews go sooner (default 20)')
+        q.add_argument('--hand-out', dest='hand_out', choices=('free', 'earliest', 'areas'), help='who takes a task nobody is named for: whoever is free first, whoever would finish it earliest (the default with a velocity), or an owner of its area')
+        q.add_argument('--start-when', dest='start_when', choices=('merged', 'written'), help='when a task may start: when everything before it is merged (the default) or written, that is handed to review; its review still waits for those merges')
+        q.add_argument('--review-target', dest='review_target_per_week', type=float, metavar='N', help='the reviews each person who reviews is asked to pass a week; the pages and the summary show it, the plan itself does not change')
+        q.add_argument('--writers-review', dest='writers_review', action='store_true', help='every writer also reviews, but only when they have nothing to write; never a task they wrote')
+        q.add_argument('--writers-review-pace', dest='writers_review_pace', type=float, metavar='N', help='with --writers-review: the reviews each such writer passes a working day (default: the mean pace of the people who review)')
+
     def task_args(q):
         q.add_argument('tasks', help='the tasks: a JSON file, a CSV file or a tracker history folder')
         q.add_argument('--parameters', '--params', dest='parameters', metavar='FILE', help='a JSON file with the settings (the team, the working day, the spreads); it is laid over any settings inside the task file')
         q.add_argument('--developers', metavar='N', help='how many developers work on it: a number, or JSON for teams, such as \'{"backend": 2, "web": 1}\'')
+        q.add_argument('--reviewers', type=int, metavar='N', help='how many people review code (laid over the settings)')
+        review_args(q)
         q.add_argument('--seed', type=int, metavar='N', help='the seed of the simulation (the same seed gives the same ranges)')
         q.add_argument('--start', metavar='WHEN', help='when the plan starts, "YYYY-MM-DD h:mm AM"')
+        q.add_argument('--pace-history', dest='pace_history', metavar='FILE', help='what the tracker measured each person finishing a week (JSON); a person given no velocity plans with their measured pace')
         q.add_argument('--at', metavar='WHEN', help='a history folder only: plan from the state the team was in at this moment')
     q = sub.add_parser('plan', help='make the plan: plan.json and report.html', description='Read the tasks, compute everything, and write plan.json (every number) and report.html (the page a person reads).')
     task_args(q)
@@ -335,7 +379,12 @@ def parser():
     q.add_argument('--link', default='Blocks', metavar='TYPE', help='the link type that means "cannot start until that is finished" (default: Blocks)')
     q.add_argument('--hours-per-point', type=float, metavar='H', help='hours for one story point, used when a task has no time estimate')
     q.add_argument('--keep-epics', action='store_true', help='plan epics as tasks too')
+    q.add_argument('--area', choices=('parent', 'component', 'label'), help='give each task an area (for --hand-out areas) from its parent, first component or first label')
     q.add_argument('--no-team', action='store_true', help='do not make the assigned people the team; give --developers to plan instead')
+    q.add_argument('--status', action='append', default=[], metavar='NAME=STATE', help='what one of your statuses means, such as "Code Review=review"; STATE is done, started, review, sent back, not started or cancelled. Repeat for more; it wins over the Status Category column')
+    q.add_argument('--reviewers', type=int, metavar='N', help='how many people review code (left out = no reviewer is planned)')
+    q.add_argument('--review-hours', type=float, dest='review_hours', metavar='H', help='hours a reviewer spends on one review')
+    review_args(q)
     q.add_argument('--out', required=True, metavar='FILE', help='the task file to write')
     q.set_defaults(func=cmd_import_jira)
     q = sub.add_parser('import-history', help='a tracker history folder -> a task file', description='Turn a downloaded tracker history into one task file. With --at the tasks get the states they had at that moment, and the settings are measured from what had finished before it.')

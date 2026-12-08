@@ -318,8 +318,24 @@ def _team_at(known, cut, window_days):
 JIRA_CATEGORY = {'to do': 'waiting', 'in progress': 'mine', 'done': 'closed'}
 JIRA_POINTS = ('Story Points', 'Story points', 'Custom field (Story Points)', 'Custom field (Story point estimate)', 'Story point estimate')
 _LINK = re.compile('^(Inward|Outward) issue link \\((.+)\\)$')
+STATUS_WORDS = {'done': 'closed', 'started': 'mine', 'review': 'with_reviewer', 'sent back': 'returned', 'not started': 'waiting', 'cancelled': 'cancelled'}
+STATE_SAID = {'closed': 'done', 'cancelled': 'cancelled', 'mine': 'started', 'waiting': 'not started', 'with_reviewer': 'in review', 'returned': 'sent back', 'accepted': 'accepted'}
 
-def _jira_state(status, category):
+def status_mapping(values):
+    out = {}
+    for value in values or []:
+        name, eq, word = value.partition('=')
+        name, word = (name.strip(), ' '.join(word.split()).lower())
+        if not eq or not name:
+            raise ValueError('--status "%s" needs the form "NAME=STATE", such as "Code Review=review".' % value)
+        if word not in STATUS_WORDS:
+            raise ValueError('--status "%s": "%s" is not a state this knows; use one of %s.' % (value, word, ', '.join(sorted(STATUS_WORDS))))
+        out[name.lower()] = STATUS_WORDS[word]
+    return out
+
+def _jira_state(status, category, mapped=None):
+    if mapped and status.strip().lower() in mapped:
+        return (mapped[status.strip().lower()], 'mapped')
     if category and category.strip().lower() in JIRA_CATEGORY:
         return (JIRA_CATEGORY[category.strip().lower()], 'category')
     if status in TRACKER_STATUS:
@@ -338,8 +354,11 @@ def _hours(cell, unit_hours):
         return None
     hours = value * unit_hours
     return int(hours) if hours == int(hours) else round(hours, 2)
+AREA_COLUMNS = {'parent': ['Parent summary', 'Parent Summary', 'Parent key', 'Parent Key', 'Parent', 'Parent id', 'Parent Id'], 'component': ['Component/s', 'Components', 'Component'], 'label': ['Labels', 'Label']}
 
-def from_jira_csv(rows, link='Blocks', hours_per_point=None, keep_epics=False):
+def from_jira_csv(rows, link='Blocks', hours_per_point=None, keep_epics=False, statuses=None, area=None):
+    if area is not None and area not in AREA_COLUMNS:
+        raise ValueError('area "%s" is not one of: %s.' % (area, ', '.join(sorted(AREA_COLUMNS))))
     if not rows:
         return ([], ['The file is empty.'], [])
     head = [h.strip().lstrip('\ufeff') for h in rows[0]]
@@ -362,6 +381,8 @@ def from_jira_csv(rows, link='Blocks', hours_per_point=None, keep_epics=False):
             links.setdefault(m.group(2), {'Inward': [], 'Outward': []})[m.group(1)].append(i)
     tasks, by_key = ([], {})
     states, unknown, epics, no_size = ({}, {}, 0, 0)
+    areas, no_area = ({}, 0)
+    seen = {}
     for row in rows[1:]:
         if not any((c.strip() for c in row)):
             continue
@@ -373,7 +394,9 @@ def from_jira_csv(rows, link='Blocks', hours_per_point=None, keep_epics=False):
             epics += 1
             continue
         status = first(row, ['Status'])
-        state, how = _jira_state(status, first(row, ['Status Category']))
+        state, how = _jira_state(status, first(row, ['Status Category']), statuses)
+        mark = seen.setdefault(status or '(no status)', [0, state])
+        mark[0] += 1
         if how == 'unknown':
             unknown[status or '(no status)'] = unknown.get(status or '(no status)', 0) + 1
         task = {'key': key, 'title': first(row, ['Summary']) or key, 'state': state}
@@ -389,6 +412,13 @@ def from_jira_csv(rows, link='Blocks', hours_per_point=None, keep_epics=False):
         who = first(row, ['Assignee'])
         if who:
             task['assignee'] = who
+        if area is not None:
+            where = first(row, AREA_COLUMNS[area])
+            if where:
+                task['track'] = where
+                areas[where] = areas.get(where, 0) + 1
+            else:
+                no_area += 1
         task['depends_on'] = []
         states[state] = states.get(state, 0) + 1
         tasks.append(task)
@@ -414,8 +444,10 @@ def from_jira_csv(rows, link='Blocks', hours_per_point=None, keep_epics=False):
         if not task['depends_on']:
             del task['depends_on']
     open_people = sorted({t['assignee'] for t in tasks if t.get('assignee') and t['state'] not in ('closed', 'cancelled')}, key=lambda s: s.lower())
-    said = {'closed': 'done', 'cancelled': 'cancelled', 'mine': 'started', 'waiting': 'not started', 'with_reviewer': 'in review', 'returned': 'sent back', 'accepted': 'accepted'}
+    said = STATE_SAID
     notes = ['Read %s from the export: %s.' % (plural(len(tasks), 'task'), ', '.join(('%d %s' % (n, said.get(s, s)) for s, n in sorted(states.items()))))]
+    if seen:
+        notes.append('Statuses in the export: %s.' % '; '.join(('%s (%s) %s' % (name, '{:,}'.format(n), said.get(s, s)) for name, (n, s) in sorted(seen.items(), key=lambda kv: (-kv[1][0], kv[0].lower(), kv[0])))))
     if epics:
         notes.append('Left out %s: an epic holds tasks rather than being one.' % plural(epics, 'epic'))
     if links:
@@ -429,6 +461,11 @@ def from_jira_csv(rows, link='Blocks', hours_per_point=None, keep_epics=False):
         notes.append('Statuses this did not know, read as not started: %s. Export with the "Status Category" column to have the tracker say which are started and which are done.' % ', '.join(('%s (%d)' % kv for kv in sorted(unknown.items()))))
     if no_size:
         notes.append('%s still open %s no estimate; the plan gives each the middle of the others and says so.' % (plural(no_size, 'task'), 'has' if no_size == 1 else 'have'))
+    if area is not None:
+        if not any((cols(name) for name in AREA_COLUMNS[area])):
+            notes.append('The file has no %s column (%s), so no task has an area.' % (area, ', '.join(AREA_COLUMNS[area])))
+        else:
+            notes.append('Areas from the %s column: %s; %s.' % (area, plural(len(areas), 'area'), plural(no_area, 'task') + ' with none'))
     if open_people:
         notes.append('Open work is assigned to %d %s: %s.' % (len(open_people), 'person' if len(open_people) == 1 else 'people', ', '.join(open_people)))
     return (tasks, notes, open_people)

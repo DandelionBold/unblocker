@@ -27,8 +27,13 @@ IMPORTANCE_NAMES = {'lowest': 0.25, 'low': 0.5, 'medium': 1, 'high': 2, 'highest
 ORDER_TERMS = ('started', 'float', 'float_band', 'unlock_hours', 'unlock_now', 'importance', 'due_slack', 'age', 'size', 'key')
 DEFAULT_ORDER = ['started', 'float_band', 'unlock_hours', 'unlock_now', 'importance', 'due_slack', 'age', 'size', 'key']
 THREE_POINT = {'review_hours': ({'low': 0.5, 'typical': 1, 'high': 3}, True), 'merge_wait_hours': ({'low': 0.5, 'typical': 2, 'high': 12}, True), 'estimate_factor': ({'low': 0.8, 'typical': 1, 'high': 2}, False), 'fix_share': ({'low': 0.05, 'typical': 0.2, 'high': 0.6}, True), 'answer_wait_hours': ({'low': 1, 'typical': 4, 'high': 16}, True)}
-PARAMETER_NAMES = ('start', 'hours_per_day', 'day_start', 'working_days', 'holidays', 'time_zone_label', 'developers', 'in_hand', 'reviewers', 'review_hours', 'merge_wait_hours', 'estimate_factor', 'return_chance', 'return_again', 'max_returns', 'fix_share', 'answer_chance', 'answer_wait_hours', 'unplanned_off_chance', 'parts_start', 'review_needs_whole', 'near_critical_hours', 'order', 'float_bands_days', 'importance_names', 'seed', 'runs', 'percentiles', 'split_above_lines', 'max_parts', 'lines_per_hour')
-PERSON_FIELDS = ('id', 'kind', 'tracks', 'hours_per_day', 'days_off', 'speed', 'in_hand')
+PARAMETER_NAMES = ('start', 'hours_per_day', 'day_start', 'working_days', 'holidays', 'time_zone_label', 'developers', 'in_hand', 'reviewers', 'review_hours', 'merge_wait_hours', 'estimate_factor', 'return_chance', 'return_again', 'max_returns', 'fix_share', 'answer_chance', 'answer_wait_hours', 'unplanned_off_chance', 'parts_start', 'review_needs_whole', 'review_order', 'review_wait_limit_days', 'near_critical_hours', 'order', 'float_bands_days', 'importance_names', 'seed', 'runs', 'percentiles', 'split_above_lines', 'max_parts', 'lines_per_hour', 'start_when', 'target_per_week', 'pace_spread', 'hand_out', 'pace_history', 'pace_weeks', 'review_target_per_week', 'writers_review', 'writers_review_pace')
+REVIEW_ORDERS = ('first_come', 'frees_most')
+PACE_SPREAD = {'low': 0.8, 'typical': 1, 'high': 1.25}
+QUIET_DEFAULTS = {'review_order': 'first_come', 'review_wait_limit_days': 20, 'start_when': 'merged', 'target_per_week': None, 'pace_spread': PACE_SPREAD, 'hand_out': None, 'pace_history': None, 'pace_weeks': 1, 'review_target_per_week': None, 'writers_review': False, 'writers_review_pace': None}
+START_WHEN = ('merged', 'written')
+HAND_OUT = ('free', 'earliest', 'areas')
+PERSON_FIELDS = ('id', 'kind', 'tracks', 'hours_per_day', 'days_off', 'speed', 'in_hand', 'velocity')
 _RUNS = re.compile('[0-9]+|[^0-9]+')
 _DATE = re.compile('^\\d{4}-\\d{2}-\\d{2}$')
 _CLOCK = re.compile('^(\\d{1,2}):(\\d{2})\\s*([AaPp][Mm])$')
@@ -420,9 +425,20 @@ def _person(raw, label, number, project_hours):
         days_off = sorted(set((_date_text(d, 'days_off') for d in _list(raw.get('days_off'), 'days_off'))))
         speed = 1 if raw.get('speed') is None else _positive(raw['speed'], 'speed')
         in_hand = None if raw.get('in_hand') is None else _integer(raw['in_hand'], 'in_hand', 1)
+        velocity = None if raw.get('velocity') is None else _positive(raw['velocity'], 'velocity')
+        if velocity is not None and raw.get('speed') is not None and (raw['speed'] != 1):
+            raise _Bad('give speed or velocity, not both: velocity already says how fast they are.')
+        first = raw.get('first')
+        if first is not None and (label != 'Reviewer' or first not in ('review', 'write')):
+            raise _Bad('first "%s" is not one of: review, write (a reviewer who also writes only).' % _show(first))
     except _Bad as e:
         raise _Bad('%s: %s' % (who, e))
-    return {'id': pid, 'kind': kind, 'tracks': sorted(set(tracks), key=natural_key), 'hours_per_day': hours, 'days_off': days_off, 'speed': speed, 'in_hand': in_hand}
+    out = {'id': pid, 'kind': kind, 'tracks': sorted(set(tracks), key=natural_key), 'hours_per_day': hours, 'days_off': days_off, 'speed': speed, 'in_hand': in_hand}
+    if velocity is not None:
+        out['velocity'] = velocity
+    if first is not None:
+        out['first'] = first
+    return out
 
 def _people(value, label, project_hours):
     out = [_person(raw, label, i, project_hours) for i, raw in enumerate(value, 1)]
@@ -494,6 +510,8 @@ def load_parameters(data):
     read('unplanned_off_chance', 0.02, lambda v: _between(v, 'unplanned_off_chance', 0, 0.5))
     read('parts_start', 'after_merge', _parts_start)
     read('review_needs_whole', True, lambda v: _flag(v, 'review_needs_whole'))
+    read('review_order', 'first_come', _review_order)
+    read('review_wait_limit_days', 20, lambda v: _integer(v, 'review_wait_limit_days', 1))
     read('near_critical_hours', hours, lambda v: _not_negative(v, 'near_critical_hours'))
     read('order', list(DEFAULT_ORDER), _order)
     read('float_bands_days', [0, 1, 3, 10], _bands)
@@ -504,7 +522,74 @@ def load_parameters(data):
     read('split_above_lines', 800, lambda v: _integer(v, 'split_above_lines', 1))
     read('max_parts', 10, lambda v: _integer(v, 'max_parts', 1))
     read('lines_per_hour', None, lambda v: _three_point(v, 'lines_per_hour', False))
+    read('start_when', 'merged', _start_when)
+    read('target_per_week', None, lambda v: _positive(v, 'target_per_week'))
+    read('review_target_per_week', None, lambda v: _positive(v, 'review_target_per_week'))
+    read('pace_spread', dict(PACE_SPREAD), lambda v: _three_point(v, 'pace_spread', False))
+    read('hand_out', None, _hand_out)
+    read('pace_history', None, _pace_history)
+    read('pace_weeks', 1, lambda v: _integer(v, 'pace_weeks', 1))
+    read('writers_review', False, lambda v: _flag(v, 'writers_review'))
+    read('writers_review_pace', None, lambda v: _positive(v, 'writers_review_pace'))
     return (p, problems)
+PACE_KINDS = ('written', 'reviewed')
+
+def _pace_events(value):
+    events = []
+    for e in _list(value.get('events'), 'pace_history.events'):
+        if not isinstance(e, dict):
+            raise _Bad('pace_history.events "%s" must be an object with key, kind, day and who.' % _show(e))
+        key, who = (_text(e.get('key'), 'pace_history event key'), _text(e.get('who'), 'pace_history event who'))
+        if key is None or who is None:
+            raise _Bad('pace_history.events "%s" needs a key and a who.' % _show(e))
+        if e.get('kind') not in PACE_KINDS:
+            raise _Bad('pace_history event kind "%s" is not one of: written, reviewed.' % _show(e.get('kind')))
+        day = _date_text(e.get('day'), 'pace_history event day')
+        if day is None:
+            raise _Bad('pace_history.events "%s" needs a day (YYYY-MM-DD).' % _show(e))
+        events.append({'key': key, 'kind': e['kind'], 'day': day, 'who': who})
+    events.sort(key=lambda e: (e['day'], e['kind'], natural_key(e['who']), natural_key(e['key'])))
+    out = {'events': events}
+    created = value.get('created')
+    if created is not None:
+        if not isinstance(created, dict):
+            raise _Bad('pace_history.created must be an object of task keys and days.')
+        out['created'] = {str(k): _date_text(created[k], 'pace_history.created') for k in sorted(created, key=lambda k: natural_key(str(k)))}
+    return out
+
+def _pace_history(value):
+    if not isinstance(value, dict):
+        raise _Bad('pace_history must be an object with measured_on, weeks, written and reviewed (or measured_on and events).')
+    measured_on = _date_text(value.get('measured_on'), 'pace_history.measured_on')
+    if measured_on is None:
+        raise _Bad('pace_history needs measured_on, the day it was measured (YYYY-MM-DD).')
+    weeks = sorted(set((_date_text(w, 'pace_history.weeks') for w in _list(value.get('weeks'), 'pace_history.weeks'))))
+    out = {'measured_on': measured_on, 'weeks': weeks}
+    if 'events' in value:
+        out.update(_pace_events(value))
+        return out
+    for kind in ('written', 'reviewed'):
+        given = value.get(kind) or {}
+        if not isinstance(given, dict):
+            raise _Bad('pace_history.%s must be an object of people.' % kind)
+        people = {}
+        for pid in sorted(given, key=natural_key):
+            per = given[pid]
+            if not isinstance(per, dict):
+                raise _Bad('pace_history.%s "%s" must be an object of weeks.' % (kind, _show(pid)))
+            mine = {}
+            for w in sorted(per):
+                c = per[w]
+                n = c.get('count') if isinstance(c, dict) else c
+                mine[_date_text(w, 'pace_history week')] = {'count': _integer(n, 'pace_history.%s count' % kind, 0)}
+            people[pid] = mine
+        out[kind] = people
+    return out
+
+def _hand_out(value):
+    if value not in HAND_OUT:
+        raise _Bad('"%s" is not one of: %s.' % (_show(value), ', '.join(HAND_OUT)))
+    return value
 
 def _working_days(value):
     days = []
@@ -551,6 +636,16 @@ def _flag(value, field):
 def _parts_start(value):
     if value not in ('after_merge', 'after_handover'):
         raise _Bad('"%s" is not one of: after_merge, after_handover.' % _show(value))
+    return value
+
+def _start_when(value):
+    if value not in START_WHEN:
+        raise _Bad('"%s" is not one of: %s.' % (_show(value), ', '.join(START_WHEN)))
+    return value
+
+def _review_order(value):
+    if value not in REVIEW_ORDERS:
+        raise _Bad('"%s" is not one of: %s.' % (_show(value), ', '.join(REVIEW_ORDERS)))
     return value
 
 def _order(value):

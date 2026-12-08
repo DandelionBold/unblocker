@@ -13,6 +13,7 @@
 from fractions import Fraction
 from .calendar_core import finish_text, round_half_up, start_text
 from .graph_core import count_paths
+from .schedule_core import new_settings
 from .score_core import score_terms
 from .shapes import natural_key
 from .simulate_core import trace, union_minutes
@@ -150,6 +151,9 @@ def _fix(graph, params, tasks, top, end_now):
     out = {'stage': top['stage'], 'change': None, 'change_text': None, 'gain': 0, 'gain_days': '0', 'end': end_now, 'end_text': finish_text(axis, end_now), 'tried': [], 'text': ''}
     if top['cost'] <= 0:
         out['text'] = 'Nothing waits on the chain that decides the end, so no change of the team helps.'
+        return out
+    if new_settings(graph, params):
+        out['text'] = 'No change was tried with this plan: try one on the Bottlenecks page, where each change is planned when it is pressed.'
         return out
     best = None
     for change, label in _candidates(graph, params):

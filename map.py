@@ -74,6 +74,12 @@ def main():
                     help='the link type meaning "cannot start until that is finished"')
     ap.add_argument("--developers", metavar="N",
                     help="for a task file that names no team: how many people work on it")
+    ap.add_argument("--reviewers", type=int, metavar="N",
+                    help="how many people review code (default: no reviewer is planned)")
+    ap.add_argument("--review-hours", type=float, metavar="H",
+                    help="hours a reviewer spends on one review")
+    ap.add_argument("--status", action="append", default=[], metavar="NAME=STATE",
+                    help='what one of your statuses means, such as "Code Review=review"; repeat for more')
     ap.add_argument("--out", metavar="FOLDER", help="where to write the results")
     ap.add_argument("--no-open", action="store_true", help="do not open the page")
     a = ap.parse_args()
@@ -94,6 +100,12 @@ def main():
         args = ["import-jira", export, "--out", tasks, "--link", a.link]
         if a.hours_per_point:
             args += ["--hours-per-point", str(a.hours_per_point)]
+        if a.reviewers is not None:
+            args += ["--reviewers", str(a.reviewers)]
+        if a.review_hours is not None:
+            args += ["--review-hours", str(a.review_hours)]
+        for given in a.status:
+            args += ["--status", given]
         planner(*args)
     else:
         tasks = export

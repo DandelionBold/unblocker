@@ -325,6 +325,9 @@ def _section(index, question, rungs):
     tag = 'h1' if index == 0 else 'h2'
     return '<section id="%s" aria-labelledby="q%d"><p class="eyebrow">%s</p><%s class="q" id="q%d">%s</%s>%s' % (sid, index + 1, esc(eyebrow), tag, index + 1, esc(question), tag, rungs)
 
+def _written_rule(plan):
+    return (plan.get('parameters') or {}).get('start_when', 'merged') == 'written'
+
 def _plain_date_words(plan):
     fc = plan.get('forecast')
     plain = plan['schedule']['end']['text']
@@ -332,6 +335,8 @@ def _plain_date_words(plan):
     tail = 'Nothing can end before <strong>%s</strong>: that is the longest chain of work, and no team size beats it.' % esc(floor)
     if fc and fc['end']['earliest']['minute'] < plan['cpm']['end']['minute']:
         tail = 'On the estimates as they were given, no team size ends before <strong>%s</strong>: that is the longest chain of work. The earliest of the %s runs ended <strong>%s</strong>: a run can end sooner than that when its work or its waiting comes in under the figures the plan was given.' % (esc(floor), _num(fc['runs']), esc(fc['end']['earliest']['text']))
+    if _written_rule(plan):
+        tail = 'Tasks here start on written code, before what they build on is merged, so the longest chain is no floor under the end: the plan may end before it or after it.'
     if not fc:
         return 'With nothing at all going wrong the plan ends <strong>%s</strong>. The simulation was not run for this plan, so there is no number for how likely that is. %s' % (esc(plain), tail)
     runs = fc['runs']
@@ -384,8 +389,8 @@ def _worst_words(plan):
         return 'There is one kind of waiting in this plan: %s, %s on the chain that decides the end.' % (worst['label'].lower(), _days_word(worst['cost_days']))
     rest_sum = sum((Fraction(str(x['cost_days'])) for x in rest))
     if Fraction(str(worst['cost_days'])) > rest_sum:
-        return 'Of the %s of waiting in this plan, one is bigger than the other %s put together: %s on the chain that decides the end.' % (plural(len(stages), 'kind'), plural(len(rest), 'kind'), _days_word(worst['cost_days']))
-    return 'Of the %s of waiting in this plan, this is the biggest: %s on the chain that decides the end, more than any other single kind.' % (plural(len(stages), 'kind'), _days_word(worst['cost_days']))
+        return 'Of the %s of waiting in this plan, one is bigger than the other %s put together: %s, %s on the chain that decides the end.' % (plural(len(stages), 'kind'), plural(len(rest), 'kind'), worst['label'].lower(), _days_word(worst['cost_days']))
+    return 'Of the %s of waiting in this plan, this is the biggest: %s, %s on the chain that decides the end, more than any other single kind.' % (plural(len(stages), 'kind'), worst['label'].lower(), _days_word(worst['cost_days']))
 
 def _task_rows(plan):
     graph = plan['graph']['tasks']
@@ -718,7 +723,8 @@ def _screen_plan(plan, people):
             chips.append('<li%s><span class="tag">%s</span><b>%s</b></li>' % (' class="pick"' if p == said else '', esc('%d runs in every 100%s' % (p, ' — shown above' if p == said else '')), esc(e['text'])))
     else:
         chips.append('<li class="pick"><span class="tag">The plain plan</span><b>%s</b></li>' % esc(plan['schedule']['end']['text']))
-    chips.append('<li><span class="tag">The floor no team size beats</span><b>%s</b></li>' % esc(plan['cpm']['end']['text']))
+    if not _written_rule(plan):
+        chips.append('<li><span class="tag">The floor no team size beats</span><b>%s</b></li>' % esc(plan['cpm']['end']['text']))
     rungs.append('<ul class="chips">%s</ul>' % ''.join(chips))
     if fc:
         rungs.append(_forecast_strip(plan))
@@ -759,6 +765,8 @@ def _chain_fold(plan, tasks):
     shown = first if len(first) <= PATH_KEYS else first[:PATH_KEYS - 1] + ['…', first[-1]]
     chain = ' → '.join(('…' if k == '…' else _key(k) for k in shown))
     body = ['<p class="because">%s must happen one after another: %s. That chain alone reaches <strong>%s</strong>, and no team size beats it.</p>' % (esc(plural(len(first), 'task')), chain, esc(plan['cpm']['end']['text']))]
+    if _written_rule(plan):
+        body = ['<p class="because">%s follow one another: %s. Waiting for every merge, that chain would reach <strong>%s</strong>; here tasks start on written code, so it is no floor under the end.</p>' % (esc(plural(len(first), 'task')), chain, esc(plan['cpm']['end']['text']))]
     if len(first) > len(shown):
         body.append('<p class="note">%s</p>' % esc('The first %d and the last of the %s are written out above; the table of every task marks each one with “longest chain”.' % (PATH_KEYS - 1, plural(len(first), 'task'))))
     more = plan['cpm']['critical_paths_count']
@@ -813,7 +821,7 @@ def _settings_fold(plan, people):
         return '%s / %s / %s%s' % (number(v['low']), number(v['typical']), number(v['high']), unit)
     rows = [('Working days', '%s, %s h from %s' % (_and_list(p['working_days']), number(p['hours_per_day']), p['day_start'])), ('Days nobody works', _date_words(plan, p['holidays']) or 'none'), ('Tasks each developer holds at a time', str(p['in_hand'])), ('Estimate factor (low / typical / high)', three('estimate_factor', '')), ('Review time per round (h)', three('review_hours', '')), ('Wait for the merge (h)', three('merge_wait_hours', '')), ('Chance a review sends it back', '%d%%' % percent(p['return_chance'])), ('Chance of coming back again, per later round', '%s times the chance above' % number(p['return_again'])), ('Fix size, share of the task', three('fix_share', '')), ('Chance a task waits for an answer', '%d%%' % percent(p['answer_chance'])), ('Unplanned day off, per person per day', '%s%%' % number(p['unplanned_off_chance'] * 100)), ('Next piece starts', 'after the piece before it is merged' if p['parts_start'] == 'after_merge' else 'after the piece before it is handed over'), ('Review starts', 'when every part of the task is up (a rule of the team; these dates still review each part as it is ready)' if p.get('review_needs_whole') else 'when a part is up, part by part'), ('One pull request, lines at most', None if p.get('split_above_lines') is None else str(p['split_above_lines'])), ('Parts a task may be split into, at most', None if p.get('max_parts') is None else str(p['max_parts'])), ('Lines a build hour changes (low / typical / high)', three('lines_per_hour', '') if p.get('lines_per_hour') else None), ('Splitting a task into parts', _split_words(plan)), ('Dates asked for', _and_list(['%d runs in every 100' % x for x in _percentiles(plan)])), ('Seed', str(p['seed']))]
     table = _table('The settings used', (('Setting', False, True), ('As it was given', False, True)), [(_cell(a, wrap=True) + _cell(b, wrap=True), False, a) for a, b in rows])
-    body = [table, _people_table(plan, people), _problems_list(plan['problems']), '<p class="subhead">How the numbers are made</p>', '<ul class="qa"><li><b>The longest chain</b>It is the longest run of work, review and merge waits that must happen one after another; its end is the limit no team size beats. Spare time is how long a task can slip before it moves that end.</li><li><b>The order</b>The plan hands the next task that could start, in the order shown on the screen below, to the free developer who would finish it first. A task somebody has already started stays with them.</li><li><b>The ranges</b>They come from the seeded simulation: the same input and the same seed give the same page, on any machine, with no network.</li><li><b>What this page keeps</b>Nothing about the plan. The only thing it remembers is whether you chose light or dark.</li></ul>']
+    body = [table, _people_table(plan, people), _problems_list(plan['problems']), '<p class="subhead">How the numbers are made</p>', '<ul class="qa"><li><b>The longest chain</b>It is the longest run of work, review and merge waits that must happen one after another; %s. Spare time is how long a task can slip before it moves that end.</li><li><b>The order</b>The plan hands the next task that could start, in the order shown on the screen below, to the free developer who would finish it first. A task somebody has already started stays with them.</li><li><b>The ranges</b>They come from the seeded simulation: the same input and the same seed give the same page, on any machine, with no network.</li><li><b>What this page keeps</b>Nothing about the plan. The only thing it remembers is whether you chose light or dark.</li></ul>' % ('with tasks starting on written code it is no floor under the end' if _written_rule(plan) else 'its end is the limit no team size beats')]
     return _fold('f-settings', 'The settings the plan was given', 'every setting it was given, and the calendar of each of the %s' % _people_word(len(people.order)), ''.join(body))
 
 def _date_words(plan, dates):
@@ -1370,7 +1378,9 @@ def _whatif_fold(plan):
             body.append('<p class="note">%s</p>' % _say(note))
     if tt.get('runs'):
         body.append('<p class="note">%s</p>' % esc('Each row is the whole plan built again with that many people; the 80-in-100 date comes from %s with the same seed.' % plural(tt['runs'], 'run')))
-    hint = '%s — and the floor nobody beats is %s' % (_and_list(['%s best at %s' % (c.get('track') or 'the team', c.get('best')) for c in tt['curves']]), tt['floor']['text'])
+    hint = _and_list(['%s best at %s' % (c.get('track') or 'the team', c.get('best')) for c in tt['curves']])
+    if tt.get('floor') and (not _written_rule(plan)):
+        hint = '%s — and the floor nobody beats is %s' % (hint, tt['floor']['text'])
     return _fold('f-whatif', 'If the team were bigger or smaller', hint, ''.join(body))
 
 def _busy_fold(plan, people):

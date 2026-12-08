@@ -31,6 +31,14 @@ def piece_minutes(w, speed):
         return w
     return math.ceil(Fraction(w) / Fraction(str(speed)))
 
+def _exact(x):
+    return Fraction(x) if isinstance(x, (int, Fraction)) else Fraction(str(x))
+
+def paced_minutes(w, speed, pace=1, carry=0):
+    exact = _exact(carry) + _exact(w) / _exact(speed) / _exact(pace)
+    m = round_half_up(exact)
+    return (m, exact - m)
+
 class Axis:
     __slots__ = ('day0', 't0', 'minutes_per_day', 'day_start', 'weekdays', 'holidays', 'base_year', '_dates')
 

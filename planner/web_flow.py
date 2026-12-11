@@ -14,6 +14,7 @@ import math
 from fractions import Fraction
 from datetime import date, timedelta
 from . import web_core
+from .calendar_core import mins
 from .report import esc
 from .shapes import WEEKDAY_NAMES, natural_key
 from .web_core import Page, clip, copy_button, date_of, dumps, empty, href, href_reviewer, href_task, idle_stretches, link_person, link_task, num, square
@@ -49,18 +50,42 @@ def _plain(text):
         bits = bits[:-2]
     return ' '.join(bits)
 
+def own_hours(plan):
+    axis = plan.get('axis') or {}
+    pd = axis.get('minutes_per_day') or 0
+    index = {d['date']: d.get('day', i) for i, d in enumerate(axis.get('days') or [])}
+    out = {}
+    for row in (plan.get('team') or {}).get('people') or []:
+        if not isinstance(row, dict):
+            continue
+        h = row.get('hours_per_day')
+        mine = pd if not _num_ok(h) else min(pd, int(mins(h)))
+        out[row.get('id')] = (mine, {index[d] for d in row.get('days_off') or [] if d in index})
+    return out
+
+def worked_by_day(pd, hours, start, end):
+    mine, off = hours
+    out, d = ({}, int(start // pd))
+    while d * pd < end:
+        a, b = (max(start, d * pd), min(end, d * pd + mine))
+        if b > a and d not in off:
+            out[d] = out.get(d, 0) + (b - a)
+        d += 1
+    return out
+
 def flow_facts(plan):
     axis = plan.get('axis') or {}
     pd, t0 = (axis.get('minutes_per_day'), axis.get('t0') or 0)
     sched = plan.get('schedule') or {}
     if not pd or not axis.get('days'):
         return None
+    hours = own_hours(plan)
 
     def ds(m):
-        return max(0, int((m - t0) // pd))
+        return max(0, int(m // pd))
 
     def de(m):
-        return max(0, int((m - t0 - 1) // pd))
+        return max(0, int((m - 1) // pd))
     stasks = sched.get('tasks') or {}
     tasks = {}
 
@@ -70,12 +95,16 @@ def flow_facts(plan):
             tasks[k] = {'by': st.get('owner'), 'w': None, 'wm': None, 'wt': '', 's': None, 'st': _plain(st.get('start_text')), 'rv': None, 'rd': None, 'rt': '', 'm': None, 'mm': None, 'mt': '', 'first': None, 'before': None, 'rs': None, 'pre': False, 'rm': None}
         return tasks[k]
     busy = {}
+
+    def add(days, who, p):
+        for d, m in worked_by_day(pd, hours.get(who, (pd, ())), p['start'], p['end']).items():
+            days[d] = days.get(d, 0) + m
     for pid, dev in (sched.get('developers') or {}).items():
-        days = busy.setdefault(pid, set())
+        days = busy.setdefault(pid, {})
         for p in dev.get('pieces') or []:
             if not (_num_ok(p.get('start')) and _num_ok(p.get('end'))):
                 continue
-            days.update(range(ds(p['start']), de(p['end']) + 1))
+            add(days, pid, p)
             k = p.get('task')
             if not k or (p.get('kind') or 'build') != 'build':
                 continue
@@ -105,11 +134,11 @@ def flow_facts(plan):
     review = {}
     for rid, rv in (sched.get('reviewers') or {}).items():
         review.setdefault(rid, {})
-        days = busy.setdefault(rid, set())
+        days = busy.setdefault(rid, {})
         for r in rv.get('reviews') or []:
             if not (_num_ok(r.get('start')) and _num_ok(r.get('end'))):
                 continue
-            days.update(range(ds(r['start']), de(r['end']) + 1))
+            add(days, rid, r)
             if r.get('returned'):
                 continue
             k = (parts.get(r.get('part')) or {}).get('task') or str(r.get('part', '')).split('#')[0]
@@ -232,7 +261,7 @@ def hours_a_day(f):
     return max(1, int(math.ceil(f['pd'] / 60.0)))
 
 def hour_of(f, minute):
-    return max(0, int((minute - f['t0'] - 1) % f['pd'] // 60))
+    return max(0, int((minute - 1) % f['pd'] // 60))
 
 def clock(start_text, minutes):
     bits = str(start_text or '9:00').split()
@@ -252,10 +281,48 @@ def clock(start_text, minutes):
         return ('%d' % hh if not m else '%d:%02d' % (hh, m)) + (' AM' if h < 12 else ' PM')
     return '%02d:%02d' % (h, m)
 
+def clock_span(start_text, a, b):
+
+    def at(m):
+        got = clock(start_text, m).split()
+        if ':' not in got[0]:
+            got[0] += ':00'
+        return got
+    ta, tb = (at(a), at(b))
+    return '%s–%s' % (ta[0] if ta[1:] == tb[1:] else ' '.join(ta), ' '.join(tb))
+
+def hm(m):
+    h, m = divmod(int(round(m)), 60)
+    return '%d min' % m if not h else '%d h' % h + (' %d min' % m if m else '')
+
 def counts_at(f, i):
     i = max(0, min(i, f['last']))
     w, m = (f['written'][i], f['merged'][i])
     return (w, len(f['pre']) + w - m, m)
+
+def person_counts(f, pid):
+    n = f['last'] + 1
+    out = {k: [0] * (n + 1) for k in ('written', 'waiting', 'merged', 'passed')}
+
+    def mark(kind, d, by=1):
+        out[kind][max(0, min(d, n))] += by
+    for t in f['tasks'].values():
+        if t['by'] == pid:
+            pre = t['pre'] or (t['w'] is None and t['m'] is not None)
+            if t['w'] is not None:
+                mark('written', t['w'])
+            if pre or t['w'] is not None:
+                mark('waiting', 0 if pre else t['w'])
+                if t['m'] is not None:
+                    mark('merged', t['m'])
+                    mark('waiting', t['m'], -1)
+        if t['rv'] == pid and t['rd'] is not None:
+            mark('passed', t['rd'])
+    for k in out:
+        for i in range(1, n):
+            out[k][i] += out[k][i - 1]
+        out[k] = out[k][:n]
+    return out
 
 def idle_of(ctx, f, pid):
 
@@ -266,10 +333,11 @@ def idle_of(ctx, f, pid):
         graph = (plan.get('graph') or {}).get('tasks') or {}
         out = []
         for a, b in idle_stretches(plan, pid):
-            lo = 0 if a <= t0 else int((a - t0 - 1) // pd) + 1
-            hi = int((b - t0) // pd) - 1
+            lo = 0 if a <= t0 else int((a - 1) // pd) + 1
+            hi = int(b // pd) - 1
             if hi < lo:
-                lo, hi = (int((a - t0) // pd), int((b - t0) // pd) - 1)
+                da, db = (int(a // pd), int(b // pd))
+                lo = hi = da if (da + 1) * pd - a >= b - db * pd else db
             if hi < lo:
                 continue
             nxt = next((p for p in pieces if p['start'] >= b), None)
@@ -282,7 +350,7 @@ def idle_of(ctx, f, pid):
             out.append((lo, hi, label, k))
         aw = (f['all_written'] or {}).get('day')
         if pieces and aw is not None:
-            end = int((pieces[-1]['end'] - t0 - 1) // pd) + 1
+            end = int((max((p['end'] for p in pieces)) - 1) // pd) + 1
             if end <= aw:
                 out.append((end, aw, 'no task left', None))
         return out
@@ -308,7 +376,7 @@ def why_sentence(plan, f, k):
     c = w['could']
     if w['held_by'] == 'writer' and w.get('before'):
         a, b = (c.get('minute'), (w['began'] or {}).get('minute'))
-        if _num_ok(a) and _num_ok(b) and (int((a - f['t0']) // f['pd']) == int((b - f['t0']) // f['pd'])) or (c['text'] and c['text'] == w['began']['text']):
+        if _num_ok(a) and _num_ok(b) and (int(a // f['pd']) == int(b // f['pd'])) or (c['text'] and c['text'] == w['began']['text']):
             return 'Why then: %s finished %s earlier that day.' % (who, w['before'])
         return 'Why then: %s was on %s until %s; it could have started %s.' % (who, w['before'], w['began']['text'], c['text'])
     if w['held_by'] == 'calendar':
@@ -375,6 +443,33 @@ def review_wait(f, k):
         return 0
     return Fraction(int(t['rs'] - since), int(f['pd'])) if isinstance(t['rs'], int) and isinstance(since, int) else (t['rs'] - since) / f['pd']
 
+def _span_text(a, b):
+    da, db = (a.split(), b.split())
+    if len(da) > 2 and da[:-2] == db[:-2]:
+        return '%s to %s' % (a, ' '.join(db[-2:]))
+    return '%s to %s' % (a, b)
+
+def task_moments(plan, k):
+    parts = [p for pid, p in sorted(((plan.get('schedule') or {}).get('parts') or {}).items()) if isinstance(p, dict) and (p.get('task') or str(pid).split('#')[0]) == k]
+
+    def pick(field, last=False):
+        got = [p for p in parts if _num_ok(p.get(field)) and p.get(field + '_text')]
+        return (max if last else min)(got, key=lambda p: p[field]) if got else None
+    out = []
+    p = pick('ready')
+    if p:
+        out.append(('Could start', p['ready_text'], None))
+    a, b = (pick('start'), pick('handover', True))
+    if a and b:
+        out.append(('Writing', _span_text(a['start_text'], b['handover_text']), b.get('owner')))
+    a, b = (pick('review_start'), pick('review_end', True))
+    if a and b:
+        out.append(('Review', _span_text(a['review_start_text'], b['review_end_text']), b.get('reviewer')))
+    p = pick('merged', True)
+    if p:
+        out.append(('Merged', p['merged_text'], None))
+    return out
+
 def _int(text, default):
     try:
         return int(text)
@@ -408,11 +503,17 @@ def flow_page(ctx):
     return Page(title, ''.join(body), subtitle=sub, active='flow')
 
 class _View:
+    base, extra, only = ('/flow', {}, None)
 
-    def __init__(self, ctx, f, days, weeks, day, sel, zoom, at):
+    def __init__(self, ctx, f, days, weeks, day, sel, zoom, at, only=None, base=None, extra=None):
         self.ctx, self.f, self.days, self.weeks = (ctx, f, days, weeks)
         self.day, self.sel, self.zoom, self.at = (day, sel, zoom, at)
         self.plan = ctx.plan
+        if only is not None:
+            self.only, self.base, self.extra = (only, base or self.base, dict(extra or {}))
+        self.own = ctx.memo('flow.hours', lambda: own_hours(ctx.plan))
+        self._cache = {}
+        self._sel_drawn = False
         self.pre_by = {}
         for k in f['pre']:
             by = f['tasks'][k]['by']
@@ -432,12 +533,13 @@ class _View:
         self.hours = hours_a_day(f)
         self.day_n, self.hour_n = ({}, {})
         for t in f['tasks'].values():
-            for d, m, kind in ((t['w'], t['wm'], 0), (t['rd'], t['rm'], 1)):
-                if d is None:
+            for d, m, kind, who in ((t['w'], t['wm'], 0, t['by']), (t['rd'], t['rm'], 1, t['rv'])):
+                if d is None or (self.only is not None and who != self.only):
                     continue
                 self.day_n.setdefault(d, [0, 0])[kind] += 1
                 if m is not None:
                     self.hour_n.setdefault((d, hour_of(f, m)), [0, 0])[kind] += 1
+        self.mine = person_counts(f, self.only) if self.only is not None else None
         self.marks = set()
         self.cols = self._columns()
         self.pos = {}
@@ -470,6 +572,7 @@ class _View:
                 cols.append({'kind': 'day', 'a': i, 'b': i, 'x': x, 'w': day_w})
                 x += day_w
         self.width = x
+        self._first_day_col = next((c for c in cols if c['kind'] == 'day'), None)
         return cols
 
     def col_of(self, i):
@@ -483,9 +586,22 @@ class _View:
         return c['x'] + int(round(c['w'] * (i - c['a'] + 1) / n)) - 1
 
     def link(self, **over):
-        q = {'zoom': None if self.zoom == 'days' else self.zoom, 'day': self.days[self.day].isoformat() if self.day else None, 'task': self.sel, 'held': self.ctx.query.get('held')}
+        q = dict(self.extra)
+        q.update({'zoom': None if self.zoom == 'days' else self.zoom, 'day': self.days[self.day].isoformat() if self.day else None, 'task': self.sel, 'held': self.ctx.query.get('held')})
         q.update(over)
-        return href('/flow', **q)
+        return href(self.base, **q)
+
+    def figures(self, i):
+        if self.mine is None:
+            w, q, m = counts_at(self.f, i)
+            return [('fl-w', w, 'written'), ('fl-q', q, 'waiting for review'), ('fl-m', m, 'merged')]
+        i = max(0, min(i, self.f['last']))
+        c, out = (self.mine, [])
+        if self.only in self.f['write'] or c['waiting'][-1] or c['written'][-1]:
+            out += [('fl-w', c['written'][i], 'written by them'), ('fl-q', c['waiting'][i], 'of theirs waiting for review'), ('fl-m', c['merged'][i], 'of theirs merged')]
+        if self.only in self.f['review'] or c['passed'][-1]:
+            out.append(('fl-p', c['passed'][i], 'passed by them'))
+        return out or [('fl-w', 0, 'written by them')]
 
     def named(self):
         f = self.f
@@ -512,7 +628,6 @@ class _View:
         return '%s<ul class="fl-hl-list">%s</ul>%s' % (line, items, more)
 
     def controls(self):
-        w, wait, m = counts_at(self.f, self.day)
         pos, last = (self.day, self.f['last'])
         prev_i = pos - 1 if pos > 0 else None
         next_i = pos + 1 if pos < last else None
@@ -521,31 +636,94 @@ class _View:
             if i is None:
                 return '<span class="btn fl-x" aria-disabled="true">%s</span>' % word
             return '<a class="btn fl-step" rel="%s" data-step="%s" href="%s">%s</a>' % (rel, '-1' if rel == 'prev' else '1', self.link(day=self.days[i].isoformat(), held=None), word)
-        figs = '<div class="fl-figs" aria-live="polite"><p class="fl-when">By the end of <b id="fl-day">%s</b></p><p class="fl-fig"><span class="fl-fv" id="fl-w">%s</span> written</p><p class="fl-fig"><span class="fl-fv" id="fl-q">%s</span> waiting for review</p><p class="fl-fig"><span class="fl-fv" id="fl-m">%s</span> merged</p></div>' % (esc(dtext(self.plan, self.f, self.day)), num(w), num(wait), num(m))
+        figs = '<div class="fl-figs" aria-live="polite"><p class="fl-when">By the end of <b id="fl-day">%s</b></p>%s</div>' % (esc(dtext(self.plan, self.f, self.day)), ''.join(('<p class="fl-fig"><span class="fl-fv" id="%s">%s</span> %s</p>' % (fid, num(n), esc(words)) for fid, n, words in self.figures(self.day))))
         bar = '<div class="fl-play">%s<button class="btn fl-go" id="fl-go" type="button" hidden aria-pressed="false">Play</button>%s<label class="vh" for="fl-slide">Day</label><input id="fl-slide" class="fl-slide" type="range" min="0" max="%d" value="%d" hidden></div>' % (step(prev_i, '&#8592; Day before', 'prev'), step(next_i, 'Day after &#8594;', 'next'), last, pos)
         return '<div class="fl-ctl">%s%s</div>' % (figs, bar)
 
-    def _box_rows(self, lane):
-        if self.zoom == 'tasks':
-            return max([1] + [int(math.ceil(len(v) / float(TPER))) for v in lane.values()])
-        most = 1
-        for d, keys in lane.items():
-            per, seen = ({}, set())
-            for k in keys:
-                h = self._hour(k, d, 'reviews' if k in seen else None)
-                seen.add(k)
-                per[h] = per.get(h, 0) + 1
-            most = max([most] + list(per.values()))
-        return most
+    def _mine(self, pid, name, make):
+        got = self._cache.setdefault(pid, {})
+        if name not in got:
+            got[name] = make()
+        return got[name]
 
-    def _hour(self, k, d, kind=None):
-        t = self.f['tasks'][k]
-        written = kind == 'writes' or (kind is None and t['w'] == d and (t['wm'] is not None))
-        m = t['wm'] if written else t['rm']
-        return hour_of(self.f, m) if m is not None else 0
+    def _work_of(self, pid):
 
-    def _rows_for(self, lane):
-        most = max([len(v) for v in lane.values()] + [1])
+        def make():
+            s = self.plan.get('schedule') or {}
+            parts = s.get('parts') or {}
+            out = [('writes', p.get('task'), p) for p in ((s.get('developers') or {}).get(pid) or {}).get('pieces') or [] if _num_ok(p.get('start')) and _num_ok(p.get('end')) and (p['end'] > p['start'])]
+            out += [('reviews', (parts.get(r.get('part')) or {}).get('task') or str(r.get('part', '')).split('#')[0], r) for r in ((s.get('reviewers') or {}).get(pid) or {}).get('reviews') or [] if _num_ok(r.get('start')) and _num_ok(r.get('end')) and (r['end'] > r['start'])]
+            return sorted(out, key=lambda w: (w[2]['start'], w[2]['end'], w[0], str(w[1])))
+        return self._mine(pid, 'work', make)
+
+    def _work_by_day(self, pid):
+
+        def make():
+            out, pd = ({}, self.f['pd'])
+            for w in self._work_of(pid):
+                for d in range(int(w[2]['start'] // pd), int((w[2]['end'] - 1) // pd) + 1):
+                    out.setdefault(d, []).append(w)
+            return out
+        return self._mine(pid, 'by day', make)
+
+    def _hours(self, pid):
+        return self.own.get(pid, (self.f['pd'], set()))
+
+    def _worked(self, pid):
+
+        def make():
+            out = {}
+            for kind, k, p in self._work_of(pid):
+                if k not in self.f['tasks'] or (kind == 'writes' and (p.get('kind') or 'build') != 'build') or p.get('returned'):
+                    continue
+                days = worked_by_day(self.f['pd'], self._hours(pid), p['start'], p['end'])
+                out.setdefault((kind, k), set()).update(days)
+            return out
+        return self._mine(pid, 'worked', make)
+
+    def _in_progress(self, pid, role):
+
+        def make():
+            out, f = ({}, self.f)
+            for (kind, k), days in self._worked(pid).items():
+                if role != 'both' and kind != role:
+                    continue
+                t = f['tasks'][k]
+                shown = (t['w'] if t['by'] == pid else None) if kind == 'writes' else t['rd'] if t['rv'] == pid else None
+                for d in days:
+                    if (shown is None or d < shown) and d <= f['last']:
+                        out.setdefault(d, []).append((k, kind))
+            for items in out.values():
+                items.sort(key=lambda kk: (kk[1] != 'writes', natural_key(kk[0])))
+            return out
+        return self._mine(pid, 'progress:' + role, make)
+
+    def _from_before(self, pid, kind, k, i):
+        return any((d < i for d in self._worked(pid).get((kind, k), ())))
+
+    def _stack(self, pid):
+
+        def make():
+            rows, ends = ({}, [])
+            for _kind, _k, p in self._work_of(pid):
+                n = next((i for i, e in enumerate(ends) if e <= p['start']), len(ends))
+                if n == len(ends):
+                    ends.append(p['end'])
+                else:
+                    ends[n] = p['end']
+                rows[id(p)] = n
+            return (rows, max(1, len(ends)))
+        return self._mine(pid, 'stack', make)
+
+    def _box_rows(self, lane, pid=None, role=None):
+        if self.zoom == 'hours':
+            return self._stack(pid)[1] if pid is not None else 1
+        extra = self._in_progress(pid, role) if pid is not None else {}
+        return max([1] + [int(math.ceil((len(lane.get(d, ())) + len(extra.get(d, ()))) / float(TPER))) for d in set(lane) | set(extra)])
+
+    def _rows_for(self, lane, extra=None):
+        extra = extra or {}
+        most = max([len(lane.get(d, ())) + len(extra.get(d, ())) for d in set(lane) | set(extra)] + [1])
         return max(1, min(MAX_ROWS, int(math.ceil(most / PER_ROW))))
 
     def _kinds(self, pid, role):
@@ -565,6 +743,8 @@ class _View:
         lanes = [(p, 'both' if p in both else 'writes', joined_lane(f, p) if p in both else f['write'].get(p, {})) for p in writers]
         lanes += [(p, 'both', joined_lane(f, p)) for p in sorted(both, key=natural_key) if p not in writers]
         lanes += [(r, 'reviews', f['review'][r]) for r in revs]
+        if self.only is not None:
+            lanes = [ln for ln in lanes if ln[0] == self.only]
         self.week_max = 1
         if self.group:
             for pid, role, _lane in lanes:
@@ -581,9 +761,9 @@ class _View:
             if self.group:
                 h = WEEK_LANE_H
             elif self.boxes:
-                h = LANE_PAD * 2 + self._box_rows(lane) * TSTEP_H + STRIP_H + 4
+                h = LANE_PAD * 2 + self._box_rows(lane, pid, role) * TSTEP_H + STRIP_H + 4
             else:
-                h = LANE_PAD * 2 + self._rows_for(lane) * SQ_STEP + STRIP_H + 4
+                h = LANE_PAD * 2 + self._rows_for(lane, self._in_progress(pid, role)) * SQ_STEP + STRIP_H + 4
             h = max(h, 96 if role == 'both' else 40)
             geo.append((pid, role, lane, y, h))
             y += h
@@ -629,14 +809,22 @@ class _View:
 
         def svg(inner):
             return '<svg width="12" height="12" aria-hidden="true">%s</svg>' % inner
-        if not self.group:
-            when = ' in the hour' if self.zoom == 'hours' else ''
+        if self.zoom == 'hours':
             if 'writes' in m:
-                one('fl-k fl-w', svg(sq_w), 'written' + when)
+                one('fl-k fl-w', svg(sq_w), 'writing, from its start to its end')
             if 'reviews' in m:
-                one('fl-k fl-r', svg(sq_r), 'passed review' + when)
+                one('fl-k fl-r', svg(sq_r), 'reviewing, from its start to its end')
             if m & {'writes', 'reviews'}:
                 one('fl-k fl-w', svg(sq_w.replace('class="sq', 'class="fut sq')), 'after the day shown')
+        elif not self.group:
+            if 'writes' in m:
+                one('fl-k fl-w', svg(sq_w), 'written')
+            if 'reviews' in m:
+                one('fl-k fl-r', svg(sq_r), 'passed review')
+            if m & {'writes', 'reviews'}:
+                one('fl-k fl-w', svg(sq_w.replace('class="sq', 'class="fut sq')), 'after the day shown')
+            if 'prog' in m:
+                one('', '<i class="fl-ki fl-kprog"></i>', 'worked on this day, handed in later')
             if 'more' in m:
                 one('', '<b class="fl-kmore">+N</b>', 'more that day than fit')
         else:
@@ -647,8 +835,12 @@ class _View:
                 one('', '<i class="fl-ki fl-kpr"></i>', 'passed in the ' + span)
             if m & {'writes', 'reviews'}:
                 one('', '<i class="fl-ki fl-kfut"></i>', 'after the day shown')
+        if 'cont' in m:
+            one('', '<i class="fl-kcont">&#9656;</i>', 'one task over several days: on the side it carries on')
         if 'busy' in m:
-            one('', '<i class="fl-ki fl-kw"></i>', 'working')
+            one('', '<i class="fl-ki fl-kw"></i>', 'bar: working' + (' (by the clock, in their own hours)' if 'clock' in m else ''))
+        if 'wait' in m:
+            one('', '<i class="fl-ki fl-kw fl-kwi"></i>', 'bar: waiting in their hours, nothing of theirs to do (point at a bar for the hours)')
         if 'idle' in m:
             one('', '<i class="fl-ki fl-kidle"></i>', 'waiting: none of theirs can start yet')
         if 'done' in m:
@@ -658,7 +850,7 @@ class _View:
         return '<p class="fl-key">%s</p>' % ''.join(out)
 
     def _defs(self):
-        return '<defs><pattern id="fl-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect class="fl-hb" width="6" height="6"/><line class="fl-hl" x1="0" y1="0" x2="0" y2="6"/></pattern><pattern id="fl-offp" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line class="fl-ol" x1="0" y1="0" x2="0" y2="4"/></pattern><marker id="fl-ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fl-am" d="M0 0L8 4L0 8Z"/></marker></defs>'
+        return '<defs><pattern id="fl-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect class="fl-hb" width="6" height="6"/><line class="fl-hl" x1="0" y1="0" x2="0" y2="6"/></pattern><pattern id="fl-offp" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line class="fl-ol" x1="0" y1="0" x2="0" y2="4"/></pattern><pattern id="fl-pgw" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect class="fl-hb" width="4" height="4"/><line class="fl-pgl fl-pglw" x1="0" y1="0" x2="0" y2="4"/></pattern><pattern id="fl-pgr" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect class="fl-hb" width="4" height="4"/><line class="fl-pgl fl-pglr" x1="0" y1="0" x2="0" y2="4"/></pattern><marker id="fl-ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="fl-am" d="M0 0L8 4L0 8Z"/></marker></defs>'
 
     def _head(self, height):
         out, prev_week = ([], None)
@@ -680,6 +872,11 @@ class _View:
             hd = ' fl-hd' if c['a'] == self.day else ''
             at = ' id="fl-at"' if c['a'] == self.at else ''
             name = '%s %d' % (WEEKDAY_NAMES[d.weekday()][:2], d.day)
+            squeeze = ''
+            if self.zoom == 'tasks' or (self.zoom == 'days' and (c is self._first_day_col or d.month != self.days[c['a'] - 1].month)):
+                name += ' ' + _MONTHS[d.month - 1]
+                if self.zoom == 'days':
+                    squeeze = ' textLength="%d" lengthAdjust="spacingAndGlyphs"' % (DAY_W - 6)
             if self.zoom == 'hours':
                 nw, nr = self.day_n.get(c['a'], (0, 0))
                 out.append('<text class="fl-h1%s"%s x="%d" y="14">%s %s%s: %s</text>' % (hd, at, c['x'] + 3, name, _MONTHS[d.month - 1], ' %d' % d.year if new_year else '', self._nums(nw, nr)))
@@ -691,7 +888,7 @@ class _View:
             if wk != prev_week:
                 out.append('<text class="fl-h1" x="%d" y="14">Week of %s%s</text>' % (c['x'] + 3, esc(short(d)), ' %d' % d.year if wk == 0 or d.year != self.days[self.weeks[wk - 1][0]].year else ''))
                 prev_week = wk
-            out.append('<a href="%s" class="fl-dh" data-zoom="%s" data-from="%s"><title>Zoom in on %s</title><text class="fl-h2%s"%s x="%d" y="32">%s</text></a>' % (self.zoom_href(c['a']), self.inner(), d.isoformat(), esc(short(d)), hd, at, c['x'] + 3, name))
+            out.append('<a href="%s" class="fl-dh" data-zoom="%s" data-from="%s"><title>Zoom in on %s</title><text class="fl-h2%s"%s x="%d" y="32"%s>%s</text></a>' % (self.zoom_href(c['a']), self.inner(), d.isoformat(), esc(short(d)), hd, at, c['x'] + 3, squeeze, name))
             if self.zoom == 'tasks':
                 nw, nr = self.day_n.get(c['a'], (0, 0))
                 out.append('<text class="fl-h3" x="%d" y="50">%s</text>' % (c['x'] + 3, self._nums(nw, nr)))
@@ -722,8 +919,8 @@ class _View:
         f = self.f
         out = ['<rect class="fl-lb" x="0" y="%d" width="%d" height="%d"/>' % (y0, self.width, h - 2)]
         strip_y = y0 + h - STRIP_H - 4
-        busy = f['busy'].get(pid, set())
-        idle = idle_of(self.ctx, f, pid) if role == 'writes' else []
+        busy = f['busy'].get(pid) or {}
+        idle = idle_of(self.ctx, f, pid) if role in ('writes', 'both') else []
         idle_days = {}
         for a, b, label, _k in idle:
             for i in range(a, b + 1):
@@ -748,28 +945,28 @@ class _View:
                 out.append(self._week_parts(pid, role, c, y0, h))
                 continue
             i = c['a']
-            if i in idle_days:
+            if i in idle_days and (not busy.get(i)):
                 out.append('<rect class="fl-strip-idle" x="%d" y="%d" width="%d" height="%d"/>' % (x, strip_y, c['w'], STRIP_H))
                 self.marks.add('idle')
-            elif i in busy:
-                out.append('<rect class="fl-busy" x="%d" y="%d" width="%d" height="%d"/>' % (x + 1, strip_y, c['w'] - 2, STRIP_H))
-                self.marks.add('busy')
+            elif busy.get(i):
+                out.append(self._day_strip(pid, role, i, x, c['w'], strip_y))
             keys = lane.get(i, [])
             if self.boxes:
                 out.append(self._boxes(pid, role, keys, i, x, y0))
                 continue
             room = MAX_ROWS * PER_ROW
-            shown = keys if len(keys) <= room else keys[:room - PER_ROW]
             wrote = set((f['write'].get(pid) or {}).get(i, [])) if role != 'reviews' else ()
-            for n, k in enumerate(shown):
+            items = [(k, 'writes' if k in wrote else 'reviews', False) for k in keys]
+            items += [(k, kind, True) for k, kind in self._in_progress(pid, role).get(i, ())]
+            shown = items if len(items) <= room else items[:room - PER_ROW]
+            for n, (k, kind, prog) in enumerate(shown):
                 sx = x + 2 + n % PER_ROW * SQ_STEP
                 sy = y0 + LANE_PAD + n // PER_ROW * SQ_STEP
-                kind = 'writes' if k in wrote else 'reviews'
-                self.marks.add(kind)
-                out.append(self._sq(k, sx, sy, i, kind, pid))
-            if len(keys) > len(shown):
-                hid = keys[len(shown):]
-                nw = sum((1 for k in hid if k in wrote))
+                self.marks.add('prog' if prog else kind)
+                out.append(self._sq(k, sx, sy, i, kind, pid, prog=prog, cont=(self._from_before(pid, kind, k, i), False)))
+            hid = [(k, kind) for k, kind, prog in items[len(shown):] if not prog]
+            if hid:
+                nw = sum((1 for _k, kind in hid if kind == 'writes'))
                 out.append(self._more(nw, len(hid) - nw, x + 2, y0 + LANE_PAD + len(shown) // PER_ROW * SQ_STEP + SQ))
         for a, b, label, k in idle:
             ca = [c for c in self.cols if c['kind'] == 'day' and a <= c['a'] <= b]
@@ -786,23 +983,98 @@ class _View:
         return ''.join(out)
 
     def _boxes(self, pid, role, keys, i, x, y0):
+        if self.zoom == 'hours':
+            return self._timeline(pid, role, i, x, y0)
         wrote = set((self.f['write'].get(pid) or {}).get(i, [])) if role != 'reviews' else set()
-        out, seen, in_hour = ([], set(), {})
-        for n, k in enumerate(keys):
-            kind = 'reviews' if k in seen or k not in wrote else 'writes'
+        items, seen = ([], set())
+        for k in keys:
+            items.append((k, 'reviews' if k in seen or k not in wrote else 'writes', False))
             seen.add(k)
-            if self.zoom == 'tasks':
-                sx = x + 3 + n % TPER * TSTEP_W
-                sy = y0 + LANE_PAD + n // TPER * TSTEP_H
-            else:
-                h = self._hour(k, i, kind)
-                row = in_hour.get(h, 0)
-                in_hour[h] = row + 1
-                sx = x + h * HOUR_W + 2
-                sy = y0 + LANE_PAD + row * TSTEP_H
-            self.marks.add(kind)
-            out.append(self._sq(k, sx, sy, i, kind, pid, TBOX_W, TBOX_H))
+        items += [(k, kind, True) for k, kind in self._in_progress(pid, role).get(i, ())]
+        out = []
+        for n, (k, kind, prog) in enumerate(items):
+            sx = x + 3 + n % TPER * TSTEP_W
+            sy = y0 + LANE_PAD + n // TPER * TSTEP_H
+            self.marks.add('prog' if prog else kind)
+            out.append(self._sq(k, sx, sy, i, kind, pid, TBOX_W, TBOX_H, prog=prog, cont=(self._from_before(pid, kind, k, i), False)))
         return ''.join(out)
+
+    def _timeline(self, pid, role, i, x, y0):
+        pd = self.f['pd']
+        mine, off = self._hours(pid)
+        if i in off:
+            return ''
+        lo, hi = (i * pd, i * pd + mine)
+        rows = self._stack(pid)[0]
+        out = []
+        for kind, k, p in self._work_by_day(pid).get(i, ()):
+            a, b = (max(p['start'], lo), min(p['end'], hi))
+            if b <= a or k not in self.f['tasks'] or (role != 'both' and kind != role):
+                continue
+            w = max(2.0, (b - a) / 60.0 * HOUR_W - 1)
+            self.marks.add(kind)
+            out.append(self._sq(k, int(round(x + (a - lo) / 60.0 * HOUR_W)), y0 + LANE_PAD + rows.get(id(p), 0) * TSTEP_H, i, kind, pid, int(round(w)), TBOX_H, piece=p, cont=(p['start'] < a, p['end'] > b)))
+        return ''.join(out)
+
+    def _last_end(self, pid):
+
+        def make():
+            work = self._work_of(pid)
+            return max((p['end'] for _kind, _k, p in work)) if work else None
+        return self._mine(pid, 'last', make)
+
+    def _day_spans(self, pid, i, lo, hi):
+        out = []
+        for a, b in sorted(((p['start'], p['end']) for _kind, _k, p in self._work_by_day(pid).get(i, ()))):
+            a, b = (max(a, lo), min(b, hi))
+            if b <= a:
+                continue
+            if out and a <= out[-1][1]:
+                out[-1][1] = max(out[-1][1], b)
+            else:
+                out.append([a, b])
+        return out
+
+    def _day_strip(self, pid, role, i, x, w, y):
+        pd, t0 = (self.f['pd'], self.f['t0'])
+        mine, _off = self._hours(pid)
+        day0 = i * pd
+        lo, hi = (day0 + (t0 if i == 0 else 0), day0 + mine)
+        end = self._last_end(pid)
+        if end is not None and lo < end < hi:
+            hi = end
+        spans = self._day_spans(pid, i, lo, hi)
+        if not spans:
+            return ''
+        waits, at = ([], lo)
+        for a, b in spans:
+            if a > at:
+                waits.append((at, a))
+            at = b
+        if hi > at:
+            waits.append((at, hi))
+        x0, per = (x, HOUR_W / 60.0) if self.zoom == 'hours' else (x + 1, (w - 2) / float(pd))
+        rects = []
+        for cls, parts in (('fl-strip-idle', waits), ('fl-busy', spans)):
+            for a, b in parts:
+                sx, sw = (x0 + (a - day0) * per, (b - a) * per)
+                if cls == 'fl-busy' and sw < 2:
+                    sw = 2.0
+                    sx = min(sx, x0 + (hi - day0) * per - sw)
+                elif sw < 0.5:
+                    continue
+                rects.append('<rect class="%s" x="%.1f" y="%d" width="%.1f" height="%d"/>' % (cls, sx, y, sw, STRIP_H))
+        self.marks.update(('busy', 'clock'))
+        if not waits:
+            return ''.join(rects)
+        self.marks.add('wait')
+        start = (self.plan.get('axis') or {}).get('day_start')
+        shown = ', '.join((clock_span(start, a - day0, b - day0) for a, b in spans[:6]))
+        if len(spans) > 6:
+            shown += ' and %s more' % num(len(spans) - 6)
+        why = {'writes': 'none of theirs could start', 'reviews': 'no review waited for them'}.get(role, 'nothing to write or review')
+        said = '%s: worked %s (%s), waited %s: %s' % (dtext(self.plan, self.f, i), hm(sum((b - a for a, b in spans))), shown, hm(sum((b - a for a, b in waits))), why)
+        return '<g class="fl-ds" data-who="%s"><title>%s</title>%s</g>' % (esc(pid), esc(said), ''.join(rects))
 
     def _more(self, nw, nr, x, y):
         self.marks.add('more')
@@ -842,23 +1114,47 @@ class _View:
         d = self.days[a]
         return '<a class="fl-wkl" href="%s" data-zoom="%s" data-from="%s" data-who="%s"><title>%s: %s. Press to zoom in on it.</title>%s</a>' % (self.week_href(a), self.inner(), d.isoformat(), esc(pid), esc('%s %d' % (_MONTHS[d.month - 1], d.year) if month else 'Week of ' + short(d)), esc(' and '.join(said)), ''.join(out))
 
-    def _sq(self, k, x, y, i, role, pid, w=SQ, h=SQ):
+    def _said(self, k, role, piece, prog, cont):
+        t = self.f['tasks'][k]
+        done = t['rt'] if role == 'reviews' else t['wt']
+        if piece is not None:
+            if role == 'reviews':
+                what = 'review, sent back' if piece.get('returned') else 'reviewing'
+            else:
+                what = 'writing' if (piece.get('kind') or 'build') == 'build' else 'fixing'
+            if piece.get('start_text') and piece.get('end_text'):
+                return '%s, %s %s' % (k, what, _span_text(piece['start_text'], piece['end_text']))
+            return '%s, %s' % (k, what)
+        if prog:
+            return '%s, worked on this day; %s %s' % (k, 'passed' if role == 'reviews' else 'written', done or 'later')
+        return '%s, %s %s' % (k, 'passed' if role == 'reviews' else 'written', done)
+
+    def _sq(self, k, x, y, i, role, pid, w=SQ, h=SQ, piece=None, cont=(False, False), prog=False):
         t = self.f['tasks'][k]
         state = 'review' if role == 'reviews' else 'ready'
-        said = '%s, %s %s' % (k, 'passed' if role == 'reviews' else 'written', t['rt'] if role == 'reviews' else t['wt'])
-        self.pos.setdefault(k, {})[role] = (x, y, w, h)
+        said = self._said(k, role, piece, prog, cont)
+        if not prog:
+            self.pos.setdefault(k, {})[role] = (x, y, w, h)
         ring = ''
         if k == self.sel:
             ring = '<rect class="fl-ring" x="%d" y="%d" width="%d" height="%d" rx="2"/>' % (x - 2, y - 2, w + 4, h + 4)
-            if role == 'writes' or t['w'] is None:
+            if not prog and (not self._sel_drawn) and (role == 'writes' or t['w'] is None):
                 ring = ring.replace('<rect ', '<rect id="fl-sel" ', 1)
+                self._sel_drawn = True
         if w == SQ:
             pic = square(state, x, y, SQ, label=said)
         else:
             fit = int((w - 6) / 6.0)
-            key = k if len(k) <= fit else '…' + k[-(fit - 1):]
-            pic = '<rect class="sq" x="%d" y="%d" width="%d" height="%d" rx="2"><title>%s</title></rect><text class="fl-kt" x="%d" y="%d">%s</text>' % (x, y, w, h, esc(said), x + 3, y + h - 4, esc(key))
-        return '<a class="fl-k fl-%s%s" href="%s" data-key="%s" data-who="%s" data-d="%d">%s%s</a>' % (role[0], ' fut' if i > self.day else '', self.link(task=k) + '#fl-sel', esc(k), esc(pid), i, pic, ring)
+            key = '' if fit < 4 else k if len(k) <= fit else '…' + k[-(fit - 1):]
+            pic = '<rect class="sq" x="%d" y="%d" width="%d" height="%d" rx="2"><title>%s</title></rect>%s' % (x, y, w, h, esc(said), '<text class="fl-kt" x="%d" y="%d">%s</text>' % (x + 3, y + h - 4, esc(key)) if key else '')
+        tip = 5 if w != SQ else 3
+        if cont[0]:
+            pic += '<path class="fl-cont" d="M%d %dl-%d %.1fl%d %.1f"/>' % (x, y, tip, h / 2.0, tip, h / 2.0)
+        if cont[1]:
+            pic += '<path class="fl-cont" d="M%d %dl%d %.1fl-%d %.1f"/>' % (x + w, y, tip, h / 2.0, tip, h / 2.0)
+        if any(cont):
+            self.marks.add('cont')
+        return '<a class="fl-k fl-%s%s%s" href="%s" data-key="%s" data-who="%s" data-d="%d">%s%s</a>' % (role[0], ' fl-prog' if prog else '', ' fut' if i > self.day else '', self.link(task=k) + '#fl-sel', esc(k), esc(pid), i, pic, ring)
 
     def _arrows(self):
         k = self.sel
@@ -884,15 +1180,14 @@ class _View:
         return '<g id="fl-arrows">%s</g>' % ''.join(out)
 
     def _data(self, geo):
-        cols = []
+        cols, ids = ([], [fid for fid, _n, _w in self.figures(0)])
         for i in range(self.f['last'] + 1):
-            w, q, m = counts_at(self.f, i)
-            cols.append([i, self.day_x(i), dtext(self.plan, self.f, i), self.days[i].isoformat(), w, q, m])
+            cols.append([i, self.day_x(i), dtext(self.plan, self.f, i), self.days[i].isoformat(), [n for _fid, n, _w in self.figures(i)]])
         at = self.at
         if at is None and self.sel:
             t = self.f['tasks'][self.sel]
             at = t['w'] if t['w'] is not None else t['rd']
-        return {'cols': cols, 'at': at if at is not None else self.day}
+        return {'cols': cols, 'ids': ids, 'at': at if at is not None else self.day}
 
     def panel(self):
         k = self.sel
@@ -918,16 +1213,27 @@ class _View:
                 last = opener(plan, f, k)
                 lines.append('<p class="fl-why">Before it: %s, the last merged %s.</p>' % (', '.join((link_task(q) for q in sorted(before, key=natural_key)[:6])) + (' and %s more' % num(len(before) - 6) if len(before) > 6 else ''), esc(f['tasks'][last]['mt']) if last and f['tasks'][last]['mt'] else 'on a day the plan does not hold'))
             lines.append('<p class="fl-note">The plan does not yet record what let it start; planning again with the new start rule adds it.</p>')
+        other = web_core.review_by_another(plan, k)
+        if other:
+            lines.append('<p class="fl-why">%s</p>' % esc(other))
         if wait is not None and wait > 1:
             lines.append('<p class="fl-rw">Then it waits <b>%s</b> for review.</p>' % esc(_wd(wait)))
-        facts = []
-        if t['wt']:
-            facts.append('written %s' % esc(t['wt']))
-        if t['rt']:
-            facts.append('reviewed %s by <a href="%s">%s</a>' % (esc(t['rt']), href_reviewer(t['rv']), esc(t['rv'])))
-        if t['mt']:
-            facts.append('merged %s' % esc(t['mt']))
-        if facts:
+        moments = task_moments(plan, k)
+        if moments:
+
+            def by(label, who):
+                if not who:
+                    return ''
+                return ', by ' + (link_person(self.ctx.people, who) if label == 'Writing' else '<a href="%s">%s</a>' % (href_reviewer(who), esc(who)))
+            lines.append('<dl class="fl-times">%s</dl>' % ''.join(('<dt>%s</dt><dd>%s%s</dd>' % (esc(label), esc(text), by(label, who)) for label, text, who in moments)))
+        elif t['wt'] or t['rt'] or t['mt']:
+            facts = []
+            if t['wt']:
+                facts.append('written %s' % esc(t['wt']))
+            if t['rt']:
+                facts.append('reviewed %s by <a href="%s">%s</a>' % (esc(t['rt']), href_reviewer(t['rv']), esc(t['rv'])))
+            if t['mt']:
+                facts.append('merged %s' % esc(t['mt']))
             said = '; '.join(facts)
             lines.append('<p class="fl-facts">%s.</p>' % (said[0].upper() + said[1:]))
         back = opener(plan, f, k)
@@ -941,6 +1247,21 @@ class _View:
         lines.append('<p class="fl-btns">%s%s</p>' % (walk(back, '&#8592; Why', 'prev'), walk(fwd, 'Then &#8594;', 'next')))
         lines.append('<p class="fl-links"><a href="%s">Open the task&#8217;s page</a> %s <a href="%s">Close</a></p>' % (href_task(k), copy_button(k, 'Copy key', 'Copied %s' % k), self.link(task=None)))
         return '<aside class="fl-panel" id="fl-panel" aria-live="polite"><p class="fl-pk">%s</p><p class="fl-pt">%s</p>%s</aside>' % (link_task(k), esc(clip(title, 120)), ''.join(lines))
-CSS = '\n.fl-named{display:flex;gap:var(--sp-md) var(--sp-2xl);flex-wrap:wrap;align-items:baseline}\n.fl-nd{display:flex;flex-direction:column;gap:var(--sp-hair)}\n.fl-ndl{font:var(--w-mid) var(--type-floor)/var(--lh-head) var(--sans);color:var(--ink2)}\n.fl-ndv{font:var(--w-bold) var(--type-panel)/var(--lh-title) var(--sans);color:var(--ink)}\n.fl-gap{font:var(--w-body) var(--type-floor)/var(--lh-head) var(--sans);color:var(--ink2)}\n.fl-ctl{display:flex;gap:var(--sp-md) var(--sp-xl);flex-wrap:wrap;align-items:center;justify-content:space-between;\n  background:var(--card);border:var(--bw-hair) solid var(--rule);border-radius:var(--r-box);padding:var(--sp-m) var(--sp-lg)}\n.fl-figs{display:flex;gap:var(--sp-xs) var(--sp-xl);flex-wrap:wrap;align-items:baseline}\n.fl-figs p{margin:0}\n.fl-when{font-size:var(--type-floor);color:var(--ink2);flex:1 1 100%}\n.fl-when b{color:var(--ink)}\n.fl-fig{font-size:var(--type-floor);color:var(--ink2)}\n.fl-fv{font:var(--w-bold) var(--type-panel)/1.1 var(--sans);color:var(--ink);font-variant-numeric:tabular-nums;margin-right:var(--sp-xs)}\n.fl-play{display:flex;gap:var(--sp-sm);align-items:center;flex-wrap:wrap;flex:1 1 22rem;justify-content:flex-end}\n.fl-slide{flex:1 1 12rem;min-width:10rem;accent-color:var(--accent)}\n.fl-x{opacity:.45;cursor:default}\n.fl-key{display:flex;gap:var(--sp-xs) var(--sp-lg);flex-wrap:wrap;margin:0 0 var(--sp-sm);font-size:var(--type-floor);color:var(--ink2)}\n.fl-key span{display:inline-flex;gap:var(--sp-xs);align-items:center}\n.fl-ki{display:inline-block;width:1.1rem;height:.7rem;border-radius:2px}\n.fl-kw{background:var(--good);height:.35rem}\n.fl-kidle{background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--warn) 35%,var(--card)) 0 3px,var(--card) 3px 6px);\n  border:var(--bw-hair) solid var(--warn)}\n.fl-koff{background:repeating-linear-gradient(135deg,var(--rule2) 0 1px,transparent 1px 4px);border:var(--bw-hair) solid var(--rule)}\n.fl-wrap{display:flex;gap:var(--sp-lg);align-items:flex-start;flex-wrap:wrap}\n.fl-left{flex:1 1 100%;min-width:0}\n.fl-lanes{display:flex;border:var(--bw-hair) solid var(--rule);border-radius:var(--r-box);background:var(--card);overflow:hidden}\n.fl-names{position:relative;list-style:none;margin:0;padding:0;flex:none;width:9.5rem;\n  border-right:var(--bw-hair) solid var(--rule2)}\n.fl-nm{position:absolute;left:0;right:0;display:flex;flex-direction:column;justify-content:center;\n  padding:0 var(--sp-sm);font-size:var(--type-floor);line-height:1.25;overflow:hidden}\n.fl-nm a{overflow:hidden;text-overflow:ellipsis}\n.fl-role{color:var(--ink2)}\n.fl-box{flex:1 1 auto;min-width:0;overflow-x:auto;overflow-y:hidden;cursor:grab}\n.fl-box.fl-drag{cursor:grabbing;user-select:none}\n.fl-box svg{display:block}\n.fl-h1{font:var(--w-bold) 11px var(--sans);fill:var(--ink)}\n.fl-h2{font:11px var(--sans);fill:var(--ink2)}\n.fl-hd{fill:var(--accent);font-weight:700}\n.fl-lb{fill:none;stroke:var(--rule);stroke-width:1}\n.fl-off{fill:url(#fl-offp)}\n.fl-ol{stroke:var(--rule2);stroke-width:1}\n.fl-wkb{fill:var(--sunk);opacity:.5}\n.fl-wk:hover .fl-wkb,.fl-wk:focus .fl-wkb{fill:var(--accent);opacity:.12}\n.fl-wkl{cursor:zoom-in}\n.fl-wkl:hover .fl-po,.fl-wkl:focus-visible .fl-po{stroke-width:2}\n.fl-po{stroke-width:1.2}\n.fl-po.fl-pw{fill:var(--card);stroke:var(--accent)}\n.fl-po.fl-pr{fill:var(--card);stroke:var(--warn)}\n.fl-pf.fl-pw{fill:var(--accent)}\n.fl-pf.fl-pr{fill:var(--warn)}\n.fl-wn{font:var(--w-bold) 11px var(--sans)}\n.fl-nw,.fl-mw{fill:var(--accent)}\n.fl-nr,.fl-mr{fill:color-mix(in srgb,var(--warn) 70%,var(--ink))}\n.fl-top{display:flex;gap:var(--sp-sm) var(--sp-lg);flex-wrap:wrap;align-items:center;margin:0 0 var(--sp-sm)}\n.fl-top .fl-key{margin:0}\n.fl-zoom{display:flex;align-items:center;gap:var(--sp-sm);flex:1 1 24rem;max-width:40rem;\n  background:var(--card);border:var(--bw-hair) solid var(--rule);border-radius:var(--r-box);padding:var(--sp-sm) var(--sp-m)}\n.fl-zb{min-width:2.6rem;justify-content:center;font-weight:700;font-size:var(--type-panel)}\n.fl-zs{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}\n.fl-zr{width:100%;margin:0;accent-color:var(--accent)}\n.fl-zls{list-style:none;margin:0;padding:0;display:flex;justify-content:space-between;gap:var(--sp-xs)}\n.fl-zv{font-size:var(--type-floor);color:var(--ink2);text-decoration:none;padding:2px 0;border-bottom:2px solid transparent}\n.fl-zv:hover{color:var(--ink)}\n.fl-zv.fl-zon{color:var(--ink);font-weight:700;border-bottom-color:var(--accent)}\n.fl-kt{font:600 10px ui-monospace,SFMono-Regular,Consolas,monospace;fill:var(--card);pointer-events:none}\n.fl-k.fut .fl-kt{fill:var(--ink)}\n.fl-h3{font:11px var(--sans);fill:var(--ink2)}\n.fl-hr{stroke:var(--rule);stroke-width:1}\n.fl-dh{cursor:zoom-in}\n.fl-dh:hover text,.fl-dh:focus-visible text{fill:var(--accent)}\n.fl-kpw{background:var(--accent)}\n.fl-kpr{background:var(--warn)}\n.fl-kfut{background:var(--card);border:1.5px solid var(--accent)}\n.fl-kdone{background:var(--sunk);border:1px dashed var(--rule2)}\n.fl-kmore{font:var(--w-bold) 10px var(--sans);color:var(--accent)}\n.fl-busy{fill:var(--good)}\n.fl-strip-idle{fill:var(--warn)}\n.fl-idle{fill:url(#fl-hatch);stroke:var(--warn);stroke-width:1}\n.fl-done{fill:var(--sunk);stroke:var(--rule2);stroke-width:1;stroke-dasharray:3 3}\n.fl-hb{fill:var(--card)}\n.fl-hl{stroke:color-mix(in srgb,var(--warn) 45%,var(--card));stroke-width:3}\n.fl-it{font:var(--w-mid) 11px var(--sans);fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px}\n.fl-more{font:var(--w-bold) 10px var(--sans);fill:var(--ink)}\n.fl-k{cursor:pointer}\n.fl-key .sq,.fl-w .sq{fill:var(--accent)}\n.fl-r .sq{fill:var(--warn)}\n.fl-key .sq.fut,.fl-k.fut .sq{fill:var(--card);stroke:var(--accent);stroke-width:1.2}\n.fl-r.fut .sq{stroke:var(--warn)}\n.fl-k:focus-visible .sq,.fl-k:hover .sq{stroke:var(--accent);stroke-width:2}\n.fl-ring{fill:none;stroke:var(--accent);stroke-width:2.5}\n.fl-ph{fill:var(--accent);opacity:.8}\n.fl-a1{stroke:var(--accent);stroke-width:2.5}\n.fl-a2{stroke:var(--accent);stroke-width:1;opacity:.8}\n.fl-a3{stroke:var(--ink2);stroke-width:1;stroke-dasharray:3 3}\n.fl-am{fill:var(--accent)}\n.fl-panel{flex:1 1 18rem;max-width:40rem;background:var(--card);border:var(--bw-hair) solid var(--rule);\n  border-radius:var(--r-box);padding:var(--sp-m) var(--sp-lg);font-size:var(--type-floor)}\n.fl-panel p{margin:0}\n.fl-panel > * + *{margin-top:var(--sp-sm)}\n.fl-pt{color:var(--ink2);overflow-wrap:anywhere}\n.fl-say{font:var(--w-mid) var(--type-mid)/var(--lh-head) var(--sans);color:var(--ink)}\n.fl-why{font:var(--w-body) var(--type-mid)/var(--lh-head) var(--sans);color:var(--ink);\n  border-left:var(--bw-item) solid var(--accent);padding-left:var(--sp-sm)}\n.fl-note,.fl-hint{color:var(--ink2)}\n.fl-pre{fill:var(--sunk)}\n.fl-pn{font:var(--w-bold) 15px var(--sans);fill:var(--warn)}\n.fl-held{margin:var(--sp-sm) 0 0;font-size:var(--type-mid);color:var(--ink)}\n.fl-held b{font-weight:700}\n.fl-hl-list{list-style:none;margin:0;padding:0;columns:16rem;font-size:var(--type-floor)}\n.fl-by{color:var(--ink2);font-size:var(--type-floor)}\n.fl-rw{font:var(--w-body) var(--type-mid)/var(--lh-head) var(--sans);color:var(--ink);\n  border-left:var(--bw-item) solid var(--warn);padding-left:var(--sp-sm)}\n.fl-btns{display:flex;gap:var(--sp-sm);flex-wrap:wrap}\n.fl-links{display:flex;gap:var(--sp-sm);flex-wrap:wrap;align-items:center}\n@media (max-width:759px){.fl-names{width:6.5rem}.fl-panel{max-width:none}}\n'
-JS = '\n(function(){\ndocument.addEventListener("DOMContentLoaded",function(){\n  if(!document.getElementById("fl-data")){return;}\n  var D,slide,go,timer=null;\n  function $(i){return document.getElementById(i);}\n  function fmt(n){return String(n).replace(/\\B(?=(\\d{3})+(?!\\d))/g,",");}\n  function load(){D=JSON.parse($("fl-data").textContent);}\n  function at(){return +slide.value;}\n  function fill(d){\n    var el=$("fl-svg").querySelectorAll(".fl-pf"),i,j;\n    for(i=0;i<el.length;i++){\n      var p=el[i];\n      if(!p._days){p._days=p.getAttribute("data-days").split(" ").map(function(s){var b=s.split(":");return [+b[0],+b[1]];});}\n      var n=0;for(j=0;j<p._days.length;j++){if(p._days[j][0]<=d){n+=p._days[j][1];}}\n      var h=n*(+p.getAttribute("data-s")),base=+p.getAttribute("data-base");\n      p.setAttribute("data-n",n);p.setAttribute("height",h.toFixed(1));p.setAttribute("y",(base-h).toFixed(1));\n    }\n  }\n  function paint(){\n    var c=D.cols[at()];if(!c){return;}\n    var d=c[0],i,el=$("fl-svg").querySelectorAll("[data-d]");\n    for(i=0;i<el.length;i++){el[i].classList.toggle("fut",+el[i].getAttribute("data-d")>d);}\n    fill(d);\n    $("fl-ph").setAttribute("x",c[1]);\n    $("fl-day").textContent=c[2];$("fl-w").textContent=fmt(c[4]);\n    $("fl-q").textContent=fmt(c[5]);$("fl-m").textContent=fmt(c[6]);\n    try{var u=new URL(location.href);u.searchParams.set("day",c[3]);history.replaceState(null,"",u.toString());}catch(e){}\n  }\n  function stop(){if(timer){clearInterval(timer);timer=null;}go.textContent="Play";go.setAttribute("aria-pressed","false");}\n  function wire(){\n    load();slide=$("fl-slide");go=$("fl-go");\n    slide.hidden=false;go.hidden=false;\n    slide.max=D.cols.length-1;\n    slide.addEventListener("input",function(){paint();});\n    var zr=$("fl-zr");\n    if(zr){zr.hidden=false;zr.addEventListener("change",function(){\n      var b=box();zoom(LV[+zr.value],dayAt(b?b.scrollLeft+b.clientWidth/2:0),null);});}\n    go.addEventListener("click",function(){\n      if(timer){stop();return;}\n      if(at()>=D.cols.length-1){slide.value=0;}\n      go.textContent="Pause";go.setAttribute("aria-pressed","true");\n      timer=setInterval(function(){if(at()>=D.cols.length-1){stop();return;}slide.value=at()+1;paint();follow();},450);\n    });\n    lanes();\n  }\n  /* the lanes: dragged with the mouse, the wheel turns them sideways, Ctrl and the wheel zoom */\n  function box(){return $("fl-box");}\n  function show(x,smooth){var b=box();if(!b){return;}var to=Math.max(0,x-b.clientWidth/2);\n    if(smooth){try{b.scrollTo({left:to,behavior:"smooth"});return;}catch(e){}}b.scrollLeft=to;}\n  function follow(){var b=box(),x=D.cols[at()][1];if(b&&(x<b.scrollLeft+40||x>b.scrollLeft+b.clientWidth-40)){show(x,false);}}\n  function dayAt(cx){var i,best=0,bd=1e9;for(i=0;i<D.cols.length;i++){var v=Math.abs(D.cols[i][1]-cx);if(v<bd){bd=v;best=i;}}return best;}\n  var moved=false,zooming=false,lastZoom=0,LV=["months","weeks","days","tasks","hours"];\n  function lanes(){\n    var b=box();if(!b){return;}\n    var down=false,x0=0,s0=0;\n    b.addEventListener("pointerdown",function(e){\n      if(e.pointerType!=="mouse"||e.button!==0){return;}\n      down=true;moved=false;x0=e.clientX;s0=b.scrollLeft;});\n    b.addEventListener("pointermove",function(e){\n      if(!down){return;}if(Math.abs(e.clientX-x0)>4){moved=true;b.classList.add("fl-drag");}\n      if(moved){b.scrollLeft=s0-(e.clientX-x0);}});\n    function up(){down=false;b.classList.remove("fl-drag");}\n    b.addEventListener("pointerup",up);b.addEventListener("pointerleave",up);\n    b.addEventListener("dragstart",function(e){e.preventDefault();});\n    b.addEventListener("click",function(e){if(moved){e.preventDefault();e.stopPropagation();moved=false;}},true);\n    b.addEventListener("wheel",function(e){\n      if(e.ctrlKey||e.metaKey){e.preventDefault();\n        var now=Date.now();if(zooming||now-lastZoom<400||!e.deltaY){return;}\n        var r=b.getBoundingClientRect(),off=e.clientX-r.left;\n        var n=Math.max(0,Math.min(LV.length-1,LV.indexOf(level())+(e.deltaY<0?1:-1)));\n        lastZoom=now;zoom(LV[n],dayAt(b.scrollLeft+off),off);return;}\n      if(Math.abs(e.deltaY)>Math.abs(e.deltaX)){var s=b.scrollLeft;b.scrollLeft+=e.deltaY;if(b.scrollLeft!==s){e.preventDefault();}}\n    },{passive:false});\n  }\n  function level(){var l=$("fl-live");return l?l.getAttribute("data-zoom"):"days";}\n  function zoom(to,day,off){\n    if(zooming||to===level()){return;}\n    var u=new URL(location.href);u.hash="";u.searchParams.delete("from");\n    if(to!=="days"){u.searchParams.set("zoom",to);}else{u.searchParams.delete("zoom");}\n    zooming=true;\n    swap(u,function(){var b=box();if(b){b.scrollLeft=Math.max(0,D.cols[day][1]-(off==null?b.clientWidth/2:off));}zooming=false;lastZoom=Date.now();},\n         function(){zooming=false;});\n  }\n  function swap(u,after,failed){\n    var c=D.cols[at()];if(c){u.searchParams.set("day",c[3]);}\n    u.hash="";\n    fetch(u.toString(),{credentials:"same-origin"}).then(function(r){return r.text();}).then(function(t){\n      var doc=new DOMParser().parseFromString(t,"text/html");\n      var fresh=doc.getElementById("fl-live"),ctl=doc.querySelector(".fl-ctl");\n      if(!fresh){location.href=u.toString();return;}\n      $("fl-live").replaceWith(fresh);\n      var oc=document.querySelector(".fl-ctl");if(ctl&&oc){oc.replaceWith(ctl);}\n      history.replaceState(null,"",u.toString());\n      stop();wire();paint();\n      var cps=document.querySelectorAll(".cp[hidden]");for(var i=0;i<cps.length;i++){cps[i].removeAttribute("hidden");}\n      after();\n    },function(){if(failed){failed();}location.href=u.toString();});\n  }\n  wire();\n  (function(){var s=$("fl-sel");show(s?+s.getAttribute("x"):(D.cols[D.at]||D.cols[0])[1],false);})();\n  document.addEventListener("click",function(e){\n    var a=e.target&&e.target.closest?e.target.closest("a.fl-step,a.fl-k,a.fl-walk,a.fl-zb,a.fl-zv,a.fl-wk,a.fl-wkl,a.fl-dh,.fl-links a[href^=\'/flow\']"):null;\n    if(!a||e.ctrlKey||e.metaKey||e.shiftKey){return;}\n    if(a.classList.contains("fl-step")){\n      var n=at()+(+a.getAttribute("data-step"));\n      if(n>=0&&n<D.cols.length){e.preventDefault();stop();slide.value=n;paint();follow();}\n      return;\n    }\n    var to=a.getAttribute("data-zoom");\n    if(to){e.preventDefault();\n      var b=box(),from=a.getAttribute("data-from"),day=dayAt(b?b.scrollLeft+b.clientWidth/2:0);\n      var span={months:10,weeks:2}[level()]||0;\n      if(from){for(var i=0;i<D.cols.length;i++){if(D.cols[i][3]>=from){day=Math.min(D.cols.length-1,i+span);break;}}}\n      zoom(to,day,null);return;}\n    e.preventDefault();\n    var u;try{u=new URL(a.getAttribute("href"),location.href);}catch(x){location.href=a.href;return;}\n    var walk=a.classList.contains("fl-walk"),nb=box(),sl=nb?nb.scrollLeft:0;\n    swap(u,function(){\n      var b=box();if(b){b.scrollLeft=sl;}\n      var s=$("fl-sel");\n      if(s&&b&&walk){var x=+s.getAttribute("x");if(x<b.scrollLeft+20||x>b.scrollLeft+b.clientWidth-20){show(x,true);}}\n      var p=$("fl-panel");if(p){var r=p.getBoundingClientRect();if(r.top>innerHeight||r.bottom<0){p.scrollIntoView({block:"nearest"});}}\n    });\n  });\n});\n})();\n'
+CSS = '\n.fl-named{display:flex;gap:var(--sp-md) var(--sp-2xl);flex-wrap:wrap;align-items:baseline}\n.fl-nd{display:flex;flex-direction:column;gap:var(--sp-hair)}\n.fl-ndl{font:var(--w-mid) var(--type-floor)/var(--lh-head) var(--sans);color:var(--ink2)}\n.fl-ndv{font:var(--w-bold) var(--type-panel)/var(--lh-title) var(--sans);color:var(--ink)}\n.fl-gap{font:var(--w-body) var(--type-floor)/var(--lh-head) var(--sans);color:var(--ink2)}\n.fl-ctl{display:flex;gap:var(--sp-md) var(--sp-xl);flex-wrap:wrap;align-items:center;justify-content:space-between;\n  background:var(--card);border:var(--bw-hair) solid var(--rule);border-radius:var(--r-box);padding:var(--sp-m) var(--sp-lg)}\n.fl-figs{display:flex;gap:var(--sp-xs) var(--sp-xl);flex-wrap:wrap;align-items:baseline}\n.fl-figs p{margin:0}\n.fl-when{font-size:var(--type-floor);color:var(--ink2);flex:1 1 100%}\n.fl-when b{color:var(--ink)}\n.fl-fig{font-size:var(--type-floor);color:var(--ink2)}\n.fl-fv{font:var(--w-bold) var(--type-panel)/1.1 var(--sans);color:var(--ink);font-variant-numeric:tabular-nums;margin-right:var(--sp-xs)}\n.fl-play{display:flex;gap:var(--sp-sm);align-items:center;flex-wrap:wrap;flex:1 1 22rem;justify-content:flex-end}\n.fl-slide{flex:1 1 12rem;min-width:10rem;accent-color:var(--accent)}\n.fl-x{opacity:.45;cursor:default}\n.fl-key{display:flex;gap:var(--sp-xs) var(--sp-lg);flex-wrap:wrap;margin:0 0 var(--sp-sm);font-size:var(--type-floor);color:var(--ink2)}\n.fl-key span{display:inline-flex;gap:var(--sp-xs);align-items:center}\n.fl-ki{display:inline-block;width:1.1rem;height:.7rem;border-radius:2px}\n.fl-kw{background:var(--good);height:.35rem}\n.fl-kw.fl-kwi{background:var(--warn)}\n.fl-cont{fill:var(--ink)}\n.fl-kcont{font-style:normal;font-weight:700;color:var(--ink)}\n.fl-pgl{stroke-width:2.5}\n.fl-pglw{stroke:color-mix(in srgb,var(--accent) 55%,var(--card))}\n.fl-pglr{stroke:color-mix(in srgb,var(--warn) 60%,var(--card))}\n.fl-k.fl-w.fl-prog .sq{fill:url(#fl-pgw);stroke:var(--accent);stroke-width:1;stroke-dasharray:3 2}\n.fl-k.fl-r.fl-prog .sq{fill:url(#fl-pgr);stroke:var(--warn);stroke-width:1;stroke-dasharray:3 2}\n.fl-prog .fl-kt{fill:var(--ink)}\n.fl-kprog{background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--accent) 55%,var(--card)) 0 2px,var(--card) 2px 4px);\n  border:1px dashed var(--accent)}\n.fl-k.fl-same .sq{stroke:var(--ink);stroke-width:2.5;stroke-dasharray:none}\n.fl-times{display:grid;grid-template-columns:auto 1fr;gap:var(--sp-xs) var(--sp-sm);margin:0}\n.fl-times dt{color:var(--ink2)}\n.fl-times dd{margin:0}\n.fl-kidle{background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--warn) 35%,var(--card)) 0 3px,var(--card) 3px 6px);\n  border:var(--bw-hair) solid var(--warn)}\n.fl-koff{background:repeating-linear-gradient(135deg,var(--rule2) 0 1px,transparent 1px 4px);border:var(--bw-hair) solid var(--rule)}\n.fl-wrap{display:flex;gap:var(--sp-lg);align-items:flex-start;flex-wrap:wrap}\n.fl-left{flex:1 1 100%;min-width:0}\n.fl-lanes{display:flex;border:var(--bw-hair) solid var(--rule);border-radius:var(--r-box);background:var(--card);overflow:hidden}\n.fl-names{position:relative;list-style:none;margin:0;padding:0;flex:none;width:9.5rem;\n  border-right:var(--bw-hair) solid var(--rule2)}\n.fl-nm{position:absolute;left:0;right:0;display:flex;flex-direction:column;justify-content:center;\n  padding:0 var(--sp-sm);font-size:var(--type-floor);line-height:1.25;overflow:hidden}\n.fl-nm a{overflow:hidden;text-overflow:ellipsis}\n.fl-role{color:var(--ink2)}\n.fl-box{flex:1 1 auto;min-width:0;overflow-x:auto;overflow-y:hidden;cursor:grab}\n.fl-box.fl-drag{cursor:grabbing;user-select:none}\n.fl-box svg{display:block}\n.fl-h1{font:var(--w-bold) 11px var(--sans);fill:var(--ink)}\n.fl-h2{font:11px var(--sans);fill:var(--ink2)}\n.fl-hd{fill:var(--accent);font-weight:700}\n.fl-lb{fill:none;stroke:var(--rule);stroke-width:1}\n.fl-off{fill:url(#fl-offp)}\n.fl-ol{stroke:var(--rule2);stroke-width:1}\n.fl-wkb{fill:var(--sunk);opacity:.5}\n.fl-wk:hover .fl-wkb,.fl-wk:focus .fl-wkb{fill:var(--accent);opacity:.12}\n.fl-wkl{cursor:zoom-in}\n.fl-wkl:hover .fl-po,.fl-wkl:focus-visible .fl-po{stroke-width:2}\n.fl-po{stroke-width:1.2}\n.fl-po.fl-pw{fill:var(--card);stroke:var(--accent)}\n.fl-po.fl-pr{fill:var(--card);stroke:var(--warn)}\n.fl-pf.fl-pw{fill:var(--accent)}\n.fl-pf.fl-pr{fill:var(--warn)}\n.fl-wn{font:var(--w-bold) 11px var(--sans)}\n.fl-nw,.fl-mw{fill:var(--accent)}\n.fl-nr,.fl-mr{fill:color-mix(in srgb,var(--warn) 70%,var(--ink))}\n.fl-top{display:flex;gap:var(--sp-sm) var(--sp-lg);flex-wrap:wrap;align-items:center;margin:0 0 var(--sp-sm)}\n.fl-top .fl-key{margin:0}\n.fl-zoom{display:flex;align-items:center;gap:var(--sp-sm);flex:1 1 24rem;max-width:40rem;\n  background:var(--card);border:var(--bw-hair) solid var(--rule);border-radius:var(--r-box);padding:var(--sp-sm) var(--sp-m)}\n.fl-zb{min-width:2.6rem;justify-content:center;font-weight:700;font-size:var(--type-panel)}\n.fl-zs{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}\n.fl-zr{width:100%;margin:0;accent-color:var(--accent)}\n.fl-zls{list-style:none;margin:0;padding:0;display:flex;justify-content:space-between;gap:var(--sp-xs)}\n.fl-zv{font-size:var(--type-floor);color:var(--ink2);text-decoration:none;padding:2px 0;border-bottom:2px solid transparent}\n.fl-zv:hover{color:var(--ink)}\n.fl-zv.fl-zon{color:var(--ink);font-weight:700;border-bottom-color:var(--accent)}\n.fl-kt{font:600 10px ui-monospace,SFMono-Regular,Consolas,monospace;fill:var(--card);pointer-events:none}\n.fl-k.fut .fl-kt{fill:var(--ink)}\n.fl-h3{font:11px var(--sans);fill:var(--ink2)}\n.fl-hr{stroke:var(--rule);stroke-width:1}\n.fl-dh{cursor:zoom-in}\n.fl-dh:hover text,.fl-dh:focus-visible text{fill:var(--accent)}\n.fl-kpw{background:var(--accent)}\n.fl-kpr{background:var(--warn)}\n.fl-kfut{background:var(--card);border:1.5px solid var(--accent)}\n.fl-kdone{background:var(--sunk);border:1px dashed var(--rule2)}\n.fl-kmore{font:var(--w-bold) 10px var(--sans);color:var(--accent)}\n.fl-busy{fill:var(--good)}\n.fl-strip-idle{fill:var(--warn)}\n.fl-idle{fill:url(#fl-hatch);stroke:var(--warn);stroke-width:1}\n.fl-done{fill:var(--sunk);stroke:var(--rule2);stroke-width:1;stroke-dasharray:3 3}\n.fl-hb{fill:var(--card)}\n.fl-hl{stroke:color-mix(in srgb,var(--warn) 45%,var(--card));stroke-width:3}\n.fl-it{font:var(--w-mid) 11px var(--sans);fill:var(--ink);paint-order:stroke;stroke:var(--card);stroke-width:3px}\n.fl-more{font:var(--w-bold) 10px var(--sans);fill:var(--ink)}\n.fl-k{cursor:pointer}\n.fl-key .sq,.fl-w .sq{fill:var(--accent)}\n.fl-r .sq{fill:var(--warn)}\n.fl-key .sq.fut,.fl-k.fut .sq{fill:var(--card);stroke:var(--accent);stroke-width:1.2}\n.fl-r.fut .sq{stroke:var(--warn)}\n.fl-k:focus-visible .sq,.fl-k:hover .sq{stroke:var(--accent);stroke-width:2}\n.fl-ring{fill:none;stroke:var(--accent);stroke-width:2.5}\n.fl-ph{fill:var(--accent);opacity:.8}\n.fl-a1{stroke:var(--accent);stroke-width:2.5}\n.fl-a2{stroke:var(--accent);stroke-width:1;opacity:.8}\n.fl-a3{stroke:var(--ink2);stroke-width:1;stroke-dasharray:3 3}\n.fl-am{fill:var(--accent)}\n.fl-panel{flex:1 1 18rem;max-width:40rem;background:var(--card);border:var(--bw-hair) solid var(--rule);\n  border-radius:var(--r-box);padding:var(--sp-m) var(--sp-lg);font-size:var(--type-floor)}\n.fl-panel p{margin:0}\n.fl-panel > * + *{margin-top:var(--sp-sm)}\n.fl-pt{color:var(--ink2);overflow-wrap:anywhere}\n.fl-say{font:var(--w-mid) var(--type-mid)/var(--lh-head) var(--sans);color:var(--ink)}\n.fl-why{font:var(--w-body) var(--type-mid)/var(--lh-head) var(--sans);color:var(--ink);\n  border-left:var(--bw-item) solid var(--accent);padding-left:var(--sp-sm)}\n.fl-note,.fl-hint{color:var(--ink2)}\n.fl-pre{fill:var(--sunk)}\n.fl-pn{font:var(--w-bold) 15px var(--sans);fill:var(--warn)}\n.fl-held{margin:var(--sp-sm) 0 0;font-size:var(--type-mid);color:var(--ink)}\n.fl-held b{font-weight:700}\n.fl-hl-list{list-style:none;margin:0;padding:0;columns:16rem;font-size:var(--type-floor)}\n.fl-by{color:var(--ink2);font-size:var(--type-floor)}\n.fl-rw{font:var(--w-body) var(--type-mid)/var(--lh-head) var(--sans);color:var(--ink);\n  border-left:var(--bw-item) solid var(--warn);padding-left:var(--sp-sm)}\n.fl-btns{display:flex;gap:var(--sp-sm);flex-wrap:wrap}\n.fl-links{display:flex;gap:var(--sp-sm);flex-wrap:wrap;align-items:center}\n@media (max-width:759px){.fl-names{width:6.5rem}.fl-panel{max-width:none}}\n'
+JS = '\n(function(){\n/* pointing at a square lights every square of the same task: the days it is worked on, its\n   review; the squares of a key are found once and kept */\nvar by=null,lit=[];\ndocument.addEventListener("mouseover",function(e){\n  var a=e.target&&e.target.closest?e.target.closest("a.fl-k"):null,k=a?a.getAttribute("data-key"):null,i;\n  if(k&&lit.length&&lit[0].getAttribute("data-key")===k){return;}\n  for(i=0;i<lit.length;i++){lit[i].classList.remove("fl-same");}\n  lit=[];if(!k){return;}\n  if(!by||!document.contains(a)||!by[k]||by[k].indexOf(a)<0){by={};\n    var all=document.querySelectorAll("a.fl-k[data-key]");\n    for(i=0;i<all.length;i++){var q=all[i].getAttribute("data-key");(by[q]=by[q]||[]).push(all[i]);}}\n  lit=by[k]||[];\n  for(i=0;i<lit.length;i++){lit[i].classList.add("fl-same");}\n});\n})();\n(function(){\ndocument.addEventListener("DOMContentLoaded",function(){\n  if(!document.getElementById("fl-data")){return;}\n  var D,slide,go,timer=null;\n  function $(i){return document.getElementById(i);}\n  function fmt(n){return String(n).replace(/\\B(?=(\\d{3})+(?!\\d))/g,",");}\n  function load(){D=JSON.parse($("fl-data").textContent);}\n  function at(){return +slide.value;}\n  function fill(d){\n    var el=$("fl-svg").querySelectorAll(".fl-pf"),i,j;\n    for(i=0;i<el.length;i++){\n      var p=el[i];\n      if(!p._days){p._days=p.getAttribute("data-days").split(" ").map(function(s){var b=s.split(":");return [+b[0],+b[1]];});}\n      var n=0;for(j=0;j<p._days.length;j++){if(p._days[j][0]<=d){n+=p._days[j][1];}}\n      var h=n*(+p.getAttribute("data-s")),base=+p.getAttribute("data-base");\n      p.setAttribute("data-n",n);p.setAttribute("height",h.toFixed(1));p.setAttribute("y",(base-h).toFixed(1));\n    }\n  }\n  function paint(){\n    var c=D.cols[at()];if(!c){return;}\n    var d=c[0],i,el=$("fl-svg").querySelectorAll("[data-d]");\n    for(i=0;i<el.length;i++){el[i].classList.toggle("fut",+el[i].getAttribute("data-d")>d);}\n    fill(d);\n    $("fl-ph").setAttribute("x",c[1]);\n    $("fl-day").textContent=c[2];\n    for(i=0;i<D.ids.length;i++){var fe=$(D.ids[i]);if(fe){fe.textContent=fmt(c[4][i]);}}\n    try{var u=new URL(location.href);u.searchParams.set("day",c[3]);history.replaceState(null,"",u.toString());}catch(e){}\n  }\n  function stop(){if(timer){clearInterval(timer);timer=null;}go.textContent="Play";go.setAttribute("aria-pressed","false");}\n  function wire(){\n    load();slide=$("fl-slide");go=$("fl-go");\n    slide.hidden=false;go.hidden=false;\n    slide.max=D.cols.length-1;\n    slide.addEventListener("input",function(){paint();});\n    var zr=$("fl-zr");\n    if(zr){zr.hidden=false;zr.addEventListener("change",function(){\n      var b=box();zoom(LV[+zr.value],dayAt(b?b.scrollLeft+b.clientWidth/2:0),null);});}\n    go.addEventListener("click",function(){\n      if(timer){stop();return;}\n      if(at()>=D.cols.length-1){slide.value=0;}\n      go.textContent="Pause";go.setAttribute("aria-pressed","true");\n      timer=setInterval(function(){if(at()>=D.cols.length-1){stop();return;}slide.value=at()+1;paint();follow();},450);\n    });\n    lanes();\n  }\n  /* the lanes: dragged with the mouse, the wheel turns them sideways, Ctrl and the wheel zoom */\n  function box(){return $("fl-box");}\n  function show(x,smooth){var b=box();if(!b){return;}var to=Math.max(0,x-b.clientWidth/2);\n    if(smooth){try{b.scrollTo({left:to,behavior:"smooth"});return;}catch(e){}}b.scrollLeft=to;}\n  function follow(){var b=box(),x=D.cols[at()][1];if(b&&(x<b.scrollLeft+40||x>b.scrollLeft+b.clientWidth-40)){show(x,false);}}\n  function dayAt(cx){var i,best=0,bd=1e9;for(i=0;i<D.cols.length;i++){var v=Math.abs(D.cols[i][1]-cx);if(v<bd){bd=v;best=i;}}return best;}\n  var moved=false,zooming=false,lastZoom=0,LV=["months","weeks","days","tasks","hours"];\n  function lanes(){\n    var b=box();if(!b){return;}\n    var down=false,x0=0,s0=0;\n    b.addEventListener("pointerdown",function(e){\n      if(e.pointerType!=="mouse"||e.button!==0){return;}\n      down=true;moved=false;x0=e.clientX;s0=b.scrollLeft;});\n    b.addEventListener("pointermove",function(e){\n      if(!down){return;}if(Math.abs(e.clientX-x0)>4){moved=true;b.classList.add("fl-drag");}\n      if(moved){b.scrollLeft=s0-(e.clientX-x0);}});\n    function up(){down=false;b.classList.remove("fl-drag");}\n    b.addEventListener("pointerup",up);b.addEventListener("pointerleave",up);\n    b.addEventListener("dragstart",function(e){e.preventDefault();});\n    b.addEventListener("click",function(e){if(moved){e.preventDefault();e.stopPropagation();moved=false;}},true);\n    b.addEventListener("wheel",function(e){\n      if(e.ctrlKey||e.metaKey){e.preventDefault();\n        var now=Date.now();if(zooming||now-lastZoom<400||!e.deltaY){return;}\n        var r=b.getBoundingClientRect(),off=e.clientX-r.left;\n        var n=Math.max(0,Math.min(LV.length-1,LV.indexOf(level())+(e.deltaY<0?1:-1)));\n        lastZoom=now;zoom(LV[n],dayAt(b.scrollLeft+off),off);return;}\n      if(Math.abs(e.deltaY)>Math.abs(e.deltaX)){var s=b.scrollLeft;b.scrollLeft+=e.deltaY;if(b.scrollLeft!==s){e.preventDefault();}}\n    },{passive:false});\n  }\n  function level(){var l=$("fl-live");return l?l.getAttribute("data-zoom"):"days";}\n  function zoom(to,day,off){\n    if(zooming||to===level()){return;}\n    var u=new URL(location.href);u.hash="";u.searchParams.delete("from");\n    if(to!=="days"){u.searchParams.set("zoom",to);}else{u.searchParams.delete("zoom");}\n    zooming=true;\n    swap(u,function(){var b=box();if(b){b.scrollLeft=Math.max(0,D.cols[day][1]-(off==null?b.clientWidth/2:off));}zooming=false;lastZoom=Date.now();},\n         function(){zooming=false;});\n  }\n  function swap(u,after,failed){\n    var c=D.cols[at()];if(c){u.searchParams.set("day",c[3]);}\n    u.hash="";\n    fetch(u.toString(),{credentials:"same-origin"}).then(function(r){return r.text();}).then(function(t){\n      var doc=new DOMParser().parseFromString(t,"text/html");\n      var fresh=doc.getElementById("fl-live"),ctl=doc.querySelector(".fl-ctl");\n      if(!fresh){location.href=u.toString();return;}\n      $("fl-live").replaceWith(fresh);\n      var oc=document.querySelector(".fl-ctl");if(ctl&&oc){oc.replaceWith(ctl);}\n      history.replaceState(null,"",u.toString());\n      stop();wire();paint();\n      var cps=document.querySelectorAll(".cp[hidden]");for(var i=0;i<cps.length;i++){cps[i].removeAttribute("hidden");}\n      after();\n    },function(){if(failed){failed();}location.href=u.toString();});\n  }\n  wire();\n  (function(){var s=$("fl-sel");show(s?+s.getAttribute("x"):(D.cols[D.at]||D.cols[0])[1],false);})();\n  document.addEventListener("click",function(e){\n    var a=e.target&&e.target.closest?e.target.closest("a.fl-step,a.fl-k,a.fl-walk,a.fl-zb,a.fl-zv,a.fl-wk,a.fl-wkl,a.fl-dh,.fl-links a[href^=\'/flow\']"):null;\n    if(!a||e.ctrlKey||e.metaKey||e.shiftKey){return;}\n    if(a.classList.contains("fl-step")){\n      var n=at()+(+a.getAttribute("data-step"));\n      if(n>=0&&n<D.cols.length){e.preventDefault();stop();slide.value=n;paint();follow();}\n      return;\n    }\n    var to=a.getAttribute("data-zoom");\n    if(to){e.preventDefault();\n      var b=box(),from=a.getAttribute("data-from"),day=dayAt(b?b.scrollLeft+b.clientWidth/2:0);\n      var span={months:10,weeks:2}[level()]||0;\n      if(from){for(var i=0;i<D.cols.length;i++){if(D.cols[i][3]>=from){day=Math.min(D.cols.length-1,i+span);break;}}}\n      zoom(to,day,null);return;}\n    e.preventDefault();\n    var u;try{u=new URL(a.getAttribute("href"),location.href);}catch(x){location.href=a.href;return;}\n    var walk=a.classList.contains("fl-walk"),nb=box(),sl=nb?nb.scrollLeft:0;\n    swap(u,function(){\n      var b=box();if(b){b.scrollLeft=sl;}\n      var s=$("fl-sel");\n      if(s&&b&&walk){var x=+s.getAttribute("x");if(x<b.scrollLeft+20||x>b.scrollLeft+b.clientWidth-20){show(x,true);}}\n      var p=$("fl-panel");if(p){var r=p.getBoundingClientRect();if(r.top>innerHeight||r.bottom<0){p.scrollIntoView({block:"nearest"});}}\n    });\n  });\n});\n})();\n'
+
+def person_lanes(ctx, pid, base, tab):
+    if not ctx.plan.get('ok'):
+        return ''
+    f = facts_of(ctx)
+    if f is None or not (f['write'].get(pid) or f['review'].get(pid) or f['busy'].get(pid)):
+        return '<p class="fl-hint">The plan gives them no work to draw hour by hour.</p>'
+    days = dates(ctx, f)
+    q = ctx.query
+    sel = q.get('task') if q.get('task') in f['tasks'] else None
+    zoom = q.get('zoom') if q.get('zoom') in LEVELS else 'days'
+    day = min(_day_from_iso(days, q.get('day'), 0), f['last'])
+    at = _day_from_iso(days, q.get('from'), None) if q.get('from') else None
+    view = _View(ctx, f, days, weeks_of(ctx.plan, days), day, sel, zoom, at, only=pid, base=base, extra={'tab': tab})
+    return view.controls() + view.lanes()
 ROUTES = [('/flow', flow_page)]

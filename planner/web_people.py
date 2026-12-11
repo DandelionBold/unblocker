@@ -16,10 +16,10 @@ from . import brief
 from .plan import changes_for
 from .report import esc
 from .shapes import natural_key
-from .web_core import Page, callout, card, clip, copy_button, crumbs, date_of, dumps, empty, href, href_reviewer, href_task, idle_stretches, jira_search, keys_text, link_person, link_task, meter, month_calendar, num, pager, plan_months, square, stat, state_pill, state_word, stats, table, tabs, week_groups, MONTH_NAMES
-CSS = '\n.pp-say{margin-bottom:0;font:var(--w-mid) var(--type-panel)/var(--lh-title) var(--serif);color:var(--ink);\n  max-width:var(--measure-lead)}\n.pp-now > * + *{margin-top:var(--sp-lg)}\n.pp-note{margin:0;font-size:var(--type-floor);color:var(--ink2);max-width:var(--measure-lead)}\n.pp-bar{display:flex;gap:var(--sp-sm);flex-wrap:wrap;align-items:center;font-size:var(--type-floor)}\n.pp-bar a{color:var(--ink2)}\n.pp-bar a[aria-current="page"]{color:var(--ink);font-weight:var(--w-bold)}\n.pp-wk + .pp-wk{margin-top:var(--sp-lg)}\n.pp-by{font-size:var(--type-floor);color:var(--ink2);white-space:nowrap}\n.tbl td .mtr{min-width:10rem}\n.pp-copy{display:flex;gap:var(--sp-sm);flex-wrap:wrap;align-items:center;font-size:var(--type-floor);\n  color:var(--ink2)}\n/* their map */\n.pp-pbs{display:flex;gap:var(--sp-xs);flex-wrap:wrap;align-items:center;margin:0 0 var(--sp-sm)}\n.pp-pb{font:var(--w-mid) var(--type-floor)/1.2 var(--sans);color:var(--ink);background:var(--card);\n  border:var(--bw-hair) solid var(--rule2);border-radius:var(--r-pill);padding:var(--sp-xs) var(--sp-sm);\n  text-decoration:none;white-space:nowrap}\n.pp-pb:hover{background:var(--sunk)}\n.pp-pb[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--card)}\n.pp-more{display:contents}\n.pp-more > summary{font-size:var(--type-floor);color:var(--accent);cursor:pointer;padding:var(--sp-xs)}\n.pp-more[open] > summary{flex-basis:100%}\n.pp-mapw{display:flex;gap:var(--sp-lg);align-items:flex-start;flex-wrap:wrap}\n.pp-map{flex:1 1 26rem;min-width:0;max-height:30rem;overflow:auto;border:var(--bw-hair) solid var(--rule);\n  border-radius:var(--r-box);background:var(--card)}\n.pp-map svg{display:block}\n.pp-k{cursor:pointer}\n.pp-k *{pointer-events:all}\n.pp-k:focus-visible .sq{stroke:var(--accent);stroke-width:3}\nsvg.lit .pp-k:not(.on){opacity:.18}\n#pp-lines line{stroke:var(--ink2);stroke-width:1.5}\n#pp-lines line.pp-lp{stroke:var(--accent);stroke-width:2.5}\n#pp-ring{fill:none;stroke:var(--accent);stroke-width:2.5}\n.pp-card{flex:0 1 20rem;min-width:min(20rem,100%);background:var(--card);border:var(--bw-hair) solid var(--rule);\n  border-radius:var(--r-box);padding:var(--sp-m) var(--sp-lg);font-size:var(--type-floor)}\n.pp-card p{margin:0}\n.pp-card > * + *{margin-top:var(--sp-sm)}\n.pp-ct{font-weight:var(--w-mid);color:var(--ink);overflow-wrap:anywhere}\n.pp-card dl{display:grid;grid-template-columns:auto 1fr;gap:var(--sp-xs) var(--sp-sm);margin:var(--sp-sm) 0 0}\n.pp-card dt{color:var(--ink2)}\n.pp-card dd{margin:0}\n.pp-key{display:flex;gap:var(--sp-sm);flex-wrap:wrap;margin:var(--sp-sm) 0 0;font-size:var(--type-floor);color:var(--ink2)}\n.pp-key span{display:inline-flex;gap:var(--sp-xs);align-items:center}\n/* paths as lanes */\n.pp-lanes{list-style:none;margin:var(--sp-sm) 0 0;padding:0}\n.pp-lane{padding:var(--sp-m) 0;border-top:var(--bw-hair) solid var(--rule)}\n.pp-lane.on{box-shadow:inset 3px 0 0 var(--accent);padding-left:var(--sp-sm)}\n.pp-lh{display:flex;gap:var(--sp-xs) var(--sp-sm);flex-wrap:wrap;align-items:center;font-size:var(--type-floor);color:var(--ink2)}\n.pp-lh a.pp-la{font-weight:var(--w-bold);color:var(--accent)}\n.pp-lr{list-style:none;display:flex;flex-wrap:wrap;gap:var(--sp-sm) 0;margin:var(--sp-sm) 0 0;padding:0}\n.pp-lr li{display:flex;align-items:flex-start}\n.pp-lr li + li::before{content:"";width:var(--sp-sm);height:0;margin-top:7px;border-top:var(--bw-hair) solid var(--ink2)}\n.pp-lr a{display:flex;flex-direction:column;align-items:center;gap:2px;text-decoration:none;\n  font:var(--type-floor)/1.1 var(--mono);color:var(--accent);padding:0 2px}\n.pp-lr a:hover span{text-decoration:underline}\n.pp-lr svg{display:block}\n/* calendar */\n.pp-months{font-size:var(--type-floor);color:var(--ink2);margin:0 0 var(--sp-sm)}\n.pp-months a[aria-current]{font-weight:var(--w-bold);color:var(--ink)}\n.pp-day{margin-top:var(--sp-lg)}\n/* team timeline */\n.pp-tlbox{overflow-x:auto;border:var(--bw-hair) solid var(--rule);border-radius:var(--r-box);background:var(--card)}\n.pp-tl{border-collapse:separate;border-spacing:2px;font-size:var(--type-floor)}\n.pp-tl th{font-weight:var(--w-mid);color:var(--ink2);text-align:center;white-space:nowrap;padding:0 2px}\n.pp-tl th.pp-tn{position:sticky;left:0;z-index:1;background:var(--card);text-align:left;padding:0 var(--sp-sm)}\n.pp-tl th.pp-tw{text-align:left;border-left:var(--bw-hair) solid var(--rule2);padding-left:var(--sp-xs)}\n.pp-tl td{width:1.6rem;min-width:1.6rem;height:1.6rem;padding:0;text-align:center;border-radius:3px;\n  background:var(--sunk)}\n.pp-tl td a{display:block;line-height:1.6rem;color:var(--ink);text-decoration:none;font-variant-numeric:tabular-nums}\n.pp-tl td a:hover{outline:var(--bw-hair) solid var(--accent)}\n.pp-tl td.t-work{background:color-mix(in srgb,var(--good) 30%,var(--card));font-weight:var(--w-bold)}\n.pp-tl td.t-wait{background:color-mix(in srgb,var(--warn) 30%,var(--card))}\n.pp-tl td.t-off{background:repeating-linear-gradient(135deg,var(--sunk) 0 4px,transparent 4px 8px)}\n.pp-tl tr.pp-tsep th{padding-top:var(--sp-sm);text-align:left}\n.pp-tk{display:flex;gap:var(--sp-m);flex-wrap:wrap;margin:var(--sp-sm) 0 0;font-size:var(--type-floor);color:var(--ink2)}\n.pp-tk i{display:inline-block;width:1rem;height:1rem;border-radius:3px;vertical-align:-3px;margin-right:var(--sp-xs);\n  background:var(--sunk)}\n.pp-tk i.t-work{background:color-mix(in srgb,var(--good) 30%,var(--card))}\n.pp-tk i.t-wait{background:color-mix(in srgb,var(--warn) 30%,var(--card))}\n.pp-tk i.t-off{background:repeating-linear-gradient(135deg,var(--sunk) 0 4px,transparent 4px 8px);\n  border:var(--bw-hair) solid var(--rule)}\n/* pace */\n.pp-pace{margin:var(--sp-sm) 0 0;font-size:var(--type-floor);color:var(--ink2);max-width:var(--measure-lead)}\n.pp-pace b{color:var(--ink);margin-right:var(--sp-xs)}\n.pp-pad{padding:var(--sp-sm) var(--sp-md) var(--sp-sm)}\n.pc{margin:0}\n.pc-nav{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-xs) var(--sp-sm);margin:0 0 var(--sp-sm)}\n.pc-hint{font-size:var(--type-floor);color:var(--ink2)}\n.pc-sc{overflow-x:auto;overflow-y:hidden;cursor:grab;border:var(--bw-hair) solid var(--rule);\n  border-radius:var(--r-box);background:var(--card);overscroll-behavior-x:contain}\n.pc-sc.pc-drag{cursor:grabbing;user-select:none}\n.pc-write{--pc-c:var(--accent)}\n.pc-review{--pc-c:var(--warn)}\n.pc-in{position:relative;padding:3rem 0 0;min-width:100%}\n.pc-plot{position:relative;height:11rem;border-bottom:var(--bw-hair) solid var(--rule2)}\n.pc-pr,.pc-fr{position:absolute;top:-3rem;bottom:0;left:0}\n.pc-fr{right:0}\n.pc-pr{background:var(--sunk);border-right:var(--bw-hair) solid var(--rule2)}\n.pc-pr .pc-b,.pc-pr .pc-n,.pc-fr .pc-b,.pc-fr .pc-n{position:absolute}\n.pc-rn{position:absolute;top:.3rem;left:.4rem;font:var(--w-bold) var(--type-floor)/1.2 var(--sans);\n  color:var(--ink2);white-space:nowrap}\n.pc-pr .pc-rn{white-space:normal;right:.4rem}\n.pc-fr .pc-rn{left:1.2rem;color:color-mix(in srgb,var(--pc-c) 70%,var(--ink))}\n.pc-b{bottom:0;box-sizing:border-box;border-left:2px solid transparent;background-clip:padding-box;\n  border-radius:2px 2px 0 0}\n.pc-k{background-color:var(--pc-c)}\n.pc-k.pc-d{opacity:.75}\n.pc-b.pc-0{height:2px !important;background-color:var(--rule2);opacity:1}\n.pc-b.pc-pw{background-color:color-mix(in srgb,var(--ink2) 40%,var(--card));border-left-width:4px}\n.pc-b.pc-cut{border-top:3px double var(--ink)}\n.pc-n{text-align:center;font:var(--w-mid) var(--type-floor)/1.1 var(--sans);color:var(--ink);\n  white-space:nowrap;font-variant-numeric:tabular-nums}\n.pc-n-cut{z-index:2}\n.pc-now{position:absolute;top:-3rem;bottom:-1.4rem;border-left:3px solid var(--ink);z-index:3}\n.pc-now span{position:absolute;top:1.5rem;left:4px;font:var(--w-bold) var(--type-floor)/1.2 var(--sans);\n  color:var(--ink);background:var(--card);padding:0 3px;white-space:nowrap}\n.pc-line{position:absolute;left:0;right:0;z-index:2;\n  border-top:var(--bw-strong) dashed color-mix(in srgb,var(--pc-c) 70%,var(--ink))}\n.pc-line span{position:absolute;font:var(--w-mid) var(--type-floor)/1.2 var(--sans);\n  color:color-mix(in srgb,var(--pc-c) 70%,var(--ink));background:var(--card);padding:0 var(--sp-xs);white-space:nowrap}\n.pc-zoom{display:flex;align-items:center;gap:var(--sp-sm);flex:1 1 20rem;max-width:32rem;\n  border:var(--bw-hair) solid var(--rule);border-radius:var(--r-box);padding:var(--sp-xs) var(--sp-sm)}\n.pc-zb{min-width:2.6rem;justify-content:center;font-weight:700;font-size:var(--type-panel)}\n.pc-zb[aria-disabled="true"]{opacity:.45;pointer-events:none}\n.pc-zs{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}\n.pc-zr{width:100%;margin:0;accent-color:var(--accent)}\n.pc-zls{list-style:none;margin:0;padding:0;display:flex;justify-content:space-between;gap:var(--sp-xs)}\n.pc-zv{font-size:var(--type-floor);color:var(--ink2);text-decoration:none;padding:2px 0;border-bottom:2px solid transparent}\n.pc-zv:hover{color:var(--ink)}\n.pc-zv.pc-zon{color:var(--ink);font-weight:700;border-bottom-color:var(--accent)}\n.pc-key{display:flex;gap:var(--sp-xs) var(--sp-lg);flex-wrap:wrap;margin:0 0 var(--sp-sm);font-size:var(--type-floor);color:var(--ink2)}\n.pc-key span{display:inline-flex;gap:var(--sp-xs);align-items:center}\n.pc-key i{display:inline-block;width:1.1rem;height:.7rem;border-radius:2px}\n.pc-kp{background:var(--pc-c)}\n.pc-kpw{background:color-mix(in srgb,var(--ink2) 40%,var(--card));border:var(--bw-hair) solid var(--rule2)}\n.pc-key i.pc-kl{height:0;border-top:var(--bw-strong) dashed color-mix(in srgb,var(--pc-c) 70%,var(--ink));border-radius:0}\n.pc-key i.pc-kt{height:0;border-top:var(--bw-strong) dotted var(--ink);border-radius:0}\n.pc-line span.pc-up{bottom:3px}\n.pc-line span.pc-dn{top:3px}\n.pc-ax{position:relative;height:1.4rem;font-size:var(--type-floor);color:var(--ink2)}\n.pc-ax span{position:absolute;top:2px;white-space:nowrap;border-left:var(--bw-hair) solid var(--rule2);\n  padding-left:2px}\n.pc figcaption{font-size:var(--type-floor);color:var(--ink2);margin-top:var(--sp-xs)}\n.pp-part{margin:var(--sp-lg) 0 var(--sp-sm);font:var(--w-bold) var(--type-panel)/var(--lh-title) var(--serif)}\n/* the team as cards (pp-tc: the tasks page owns tc, its copy bar) */\n.pp-tcs{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(15rem,1fr));\n  gap:var(--sp-sm)}\n.pp-tc{display:flex;flex-direction:column;border:var(--bw-hair) solid var(--rule);border-radius:var(--r-box);\n  padding:var(--sp-sm) var(--sp-md);font-size:var(--type-floor)}\n.pp-tc.pp-tc-j{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}\n.pp-tc p{margin:0}\n.pp-tc p + p{margin-top:var(--sp-xs)}\n.pp-tc-n{font-weight:var(--w-bold);color:var(--ink)}\n.pp-tc-r,.pp-tc-f{color:var(--ink2)}\n/* where a pace comes from: the last weeks as a strip of bars */\n.ps{display:inline-flex;align-items:flex-end;gap:2px;height:1.1rem;vertical-align:-2px;margin-left:var(--sp-xs)}\n.ps i{display:block;width:5px;min-height:2px;background:var(--accent);opacity:.6;border-radius:1px}\n.ps i:last-child{opacity:1}\n/* the coming weeks: what a row counts */\n.pp-tl th.pp-tn small{display:block;font-weight:var(--w-body);color:var(--ink2);white-space:nowrap}\n.pp-tl tr.pp-t2 th.pp-tn{padding-top:0}\n.pp-tl td.t-zero a{color:var(--ink2);font-weight:var(--w-body)}\n/* the target on the pace chart */\n.pc-line.pc-tgt{border-top-style:dotted;border-color:var(--ink)}\n.pc-line.pc-tgt span{color:var(--ink)}\n.ps.ps-r i{background:var(--warn)}\n/* how full each person\'s time is: a bar divided by kind */\n.fbs{list-style:none;margin:0;padding:0;display:grid;gap:var(--sp-sm)}\n.fbs li{display:grid;grid-template-columns:minmax(6rem,10rem) 1fr;gap:var(--sp-sm);align-items:start}\n.fb-h{margin:var(--sp-m) 0 var(--sp-xs);font:var(--w-bold) var(--type-floor)/1.2 var(--sans);color:var(--ink2)}\n.fb-n{font-size:var(--type-floor);overflow-wrap:anywhere}\n.fbw{min-width:0}\n.fb-a{display:block;text-decoration:none}\n.fb{display:flex;height:.9rem;border-radius:3px;overflow:hidden;background:var(--card);\n  border:var(--bw-hair) solid var(--rule2)}\n.fb i,.fb-key i{display:block;height:100%}\n.fb-key i{display:inline-block;width:1.1rem;height:.7rem;border-radius:2px}\n.fb-write{background:var(--accent)}\n.fb-review{background:var(--warn)}\n.fb-wait{background:repeating-linear-gradient(135deg,var(--rule2) 0 2px,transparent 2px 5px)}\n.fb-left{background:var(--card);box-shadow:inset 0 0 0 1px var(--rule2)}\n.fb-l{margin:2px 0 0;font-size:var(--type-floor);color:var(--ink2)}\n@media (max-width:40rem){.fbs li{grid-template-columns:1fr}}\n/* who is busy until when */\n.wb{position:relative;margin-top:var(--sp-md)}\n.wb-row{position:relative;height:1.3rem;font-size:var(--type-floor);color:var(--ink2)}\n.wb-row span{position:absolute;top:0;white-space:nowrap;padding-left:3px;border-left:var(--bw-hair) solid var(--rule2)}\n.wb-row span.wb-rt{transform:translateX(-100%);border-left:0;border-right:var(--bw-hair) solid var(--rule2);\n  padding:0 3px 0 0}\n.wb-row.wb-mk span{color:var(--ink);font-weight:var(--w-mid);border-color:var(--ink)}\n.wb-row.wb-now span{color:var(--accent);font-weight:var(--w-bold);border-color:var(--accent)}\n.wb-ls{position:relative;margin-top:var(--sp-xs)}\n.wb-lo{list-style:none;margin:0;padding:0}\n.wb-l + .wb-l{margin-top:var(--sp-sm)}\n.wb-h{margin:0 0 2px;font-size:var(--type-floor)}\n.wb-t{position:relative;height:2.6rem;background:var(--sunk);border-radius:3px}\n.wb-s{position:absolute;top:0;bottom:0;border-radius:3px;overflow:hidden;padding:2px var(--sp-xs);\n  font:var(--w-mid) var(--type-floor)/1.15 var(--sans);color:var(--ink);display:flex;align-items:center}\n.wb-s.wb-top{bottom:50%}.wb-s.wb-bot{top:50%}\n.wb-w{background:color-mix(in srgb,var(--good) 45%,var(--card))}\n.wb-r{background:color-mix(in srgb,var(--accent) 35%,var(--card))}\n.wb-e{background:var(--card);border:var(--bw-strong) dashed var(--warn);color:var(--ink)}\n.wb-ln{position:absolute;top:0;bottom:0;width:0;border-left:var(--bw-strong) solid var(--ink);pointer-events:none;z-index:1}\n.wb-ln.wb-lnow{border-left-color:var(--accent)}\n.wb-try{margin:var(--sp-md) 0 0;font-weight:var(--w-mid)}\n'
+from .web_core import Page, _working, callout, card, clip, copy_button, crumbs, date_of, dumps, empty, href, href_reviewer, href_task, idle_stretches, jira_search, keys_text, link_person, link_task, meter, month_calendar, num, pager, plan_months, review_by_another, square, stat, state_pill, state_word, stats, table, tabs, week_groups, MONTH_NAMES
+CSS = '\n.pp-say{margin-bottom:0;font:var(--w-mid) var(--type-panel)/var(--lh-title) var(--serif);color:var(--ink);\n  max-width:var(--measure-lead)}\n.pp-now > * + *{margin-top:var(--sp-lg)}\n.pp-note{margin:0;font-size:var(--type-floor);color:var(--ink2);max-width:var(--measure-lead)}\n.pp-bar{display:flex;gap:var(--sp-sm);flex-wrap:wrap;align-items:center;font-size:var(--type-floor)}\n.pp-bar a{color:var(--ink2)}\n.pp-bar a[aria-current="page"]{color:var(--ink);font-weight:var(--w-bold)}\n.pp-wk + .pp-wk{margin-top:var(--sp-lg)}\n.pp-by{font-size:var(--type-floor);color:var(--ink2);white-space:nowrap}\n.tbl td .mtr{min-width:10rem}\n.pp-copy{display:flex;gap:var(--sp-sm);flex-wrap:wrap;align-items:center;font-size:var(--type-floor);\n  color:var(--ink2)}\n/* their map */\n.pp-pbs{display:flex;gap:var(--sp-xs);flex-wrap:wrap;align-items:center;margin:0 0 var(--sp-sm)}\n.pp-pb{font:var(--w-mid) var(--type-floor)/1.2 var(--sans);color:var(--ink);background:var(--card);\n  border:var(--bw-hair) solid var(--rule2);border-radius:var(--r-pill);padding:var(--sp-xs) var(--sp-sm);\n  text-decoration:none;white-space:nowrap}\n.pp-pb:hover{background:var(--sunk)}\n.pp-pb[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--card)}\n.pp-more{display:contents}\n.pp-more > summary{font-size:var(--type-floor);color:var(--accent);cursor:pointer;padding:var(--sp-xs)}\n.pp-more[open] > summary{flex-basis:100%}\n.pp-mapw{display:flex;gap:var(--sp-lg);align-items:flex-start;flex-wrap:wrap}\n.pp-map{flex:1 1 26rem;min-width:0;max-height:30rem;overflow:auto;border:var(--bw-hair) solid var(--rule);\n  border-radius:var(--r-box);background:var(--card)}\n.pp-map svg{display:block}\n.pp-k{cursor:pointer}\n.pp-k *{pointer-events:all}\n.pp-k:focus-visible .sq{stroke:var(--accent);stroke-width:3}\nsvg.lit .pp-k:not(.on){opacity:.18}\n#pp-lines line{stroke:var(--ink2);stroke-width:1.5}\n#pp-lines line.pp-lp{stroke:var(--accent);stroke-width:2.5}\n#pp-ring{fill:none;stroke:var(--accent);stroke-width:2.5}\n.pp-card{flex:0 1 20rem;min-width:min(20rem,100%);background:var(--card);border:var(--bw-hair) solid var(--rule);\n  border-radius:var(--r-box);padding:var(--sp-m) var(--sp-lg);font-size:var(--type-floor)}\n.pp-card p{margin:0}\n.pp-card > * + *{margin-top:var(--sp-sm)}\n.pp-ct{font-weight:var(--w-mid);color:var(--ink);overflow-wrap:anywhere}\n.pp-card dl{display:grid;grid-template-columns:auto 1fr;gap:var(--sp-xs) var(--sp-sm);margin:var(--sp-sm) 0 0}\n.pp-card dt{color:var(--ink2)}\n.pp-card dd{margin:0}\n.pp-key{display:flex;gap:var(--sp-sm);flex-wrap:wrap;margin:var(--sp-sm) 0 0;font-size:var(--type-floor);color:var(--ink2)}\n.pp-key span{display:inline-flex;gap:var(--sp-xs);align-items:center}\n/* paths as lanes */\n.pp-lanes{list-style:none;margin:var(--sp-sm) 0 0;padding:0}\n.pp-lane{padding:var(--sp-m) 0;border-top:var(--bw-hair) solid var(--rule)}\n.pp-lane.on{box-shadow:inset 3px 0 0 var(--accent);padding-left:var(--sp-sm)}\n.pp-lh{display:flex;gap:var(--sp-xs) var(--sp-sm);flex-wrap:wrap;align-items:center;font-size:var(--type-floor);color:var(--ink2)}\n.pp-lh a.pp-la{font-weight:var(--w-bold);color:var(--accent)}\n.pp-lr{list-style:none;display:flex;flex-wrap:wrap;gap:var(--sp-sm) 0;margin:var(--sp-sm) 0 0;padding:0}\n.pp-lr li{display:flex;align-items:flex-start}\n.pp-lr li + li::before{content:"";width:var(--sp-sm);height:0;margin-top:7px;border-top:var(--bw-hair) solid var(--ink2)}\n.pp-lr a{display:flex;flex-direction:column;align-items:center;gap:2px;text-decoration:none;\n  font:var(--type-floor)/1.1 var(--mono);color:var(--accent);padding:0 2px}\n.pp-lr a:hover span{text-decoration:underline}\n.pp-lr svg{display:block}\n/* calendar */\n.pp-months{font-size:var(--type-floor);color:var(--ink2);margin:0 0 var(--sp-sm)}\n.pp-months a[aria-current]{font-weight:var(--w-bold);color:var(--ink)}\n.pp-day{margin-top:var(--sp-lg)}\n/* team timeline */\n.pp-tlbox{overflow-x:auto;border:var(--bw-hair) solid var(--rule);border-radius:var(--r-box);background:var(--card)}\n.pp-tl{border-collapse:separate;border-spacing:2px;font-size:var(--type-floor)}\n.pp-tl th{font-weight:var(--w-mid);color:var(--ink2);text-align:center;white-space:nowrap;padding:0 2px}\n.pp-tl th.pp-tn{position:sticky;left:0;z-index:1;background:var(--card);text-align:left;padding:0 var(--sp-sm)}\n.pp-tl th.pp-tw{text-align:left;border-left:var(--bw-hair) solid var(--rule2);padding-left:var(--sp-xs)}\n.pp-tl td{width:1.6rem;min-width:1.6rem;height:1.6rem;padding:0;text-align:center;border-radius:3px;\n  background:var(--sunk)}\n.pp-tl td a{display:block;line-height:1.6rem;color:var(--ink);text-decoration:none;font-variant-numeric:tabular-nums}\n.pp-tl td a:hover{outline:var(--bw-hair) solid var(--accent)}\n.pp-tl td.t-work{background:color-mix(in srgb,var(--good) 30%,var(--card));font-weight:var(--w-bold)}\n.pp-tl td.t-wait{background:color-mix(in srgb,var(--warn) 30%,var(--card))}\n.pp-tl td.t-off{background:repeating-linear-gradient(135deg,var(--sunk) 0 4px,transparent 4px 8px)}\n.pp-tl tr.pp-tsep th{padding-top:var(--sp-sm);text-align:left}\n.pp-tk{display:flex;gap:var(--sp-m);flex-wrap:wrap;margin:var(--sp-sm) 0 0;font-size:var(--type-floor);color:var(--ink2)}\n.pp-tk i{display:inline-block;width:1rem;height:1rem;border-radius:3px;vertical-align:-3px;margin-right:var(--sp-xs);\n  background:var(--sunk)}\n.pp-tk i.t-work{background:color-mix(in srgb,var(--good) 30%,var(--card))}\n.pp-tk i.t-wait{background:color-mix(in srgb,var(--warn) 30%,var(--card))}\n.pp-tk i.t-off{background:repeating-linear-gradient(135deg,var(--sunk) 0 4px,transparent 4px 8px);\n  border:var(--bw-hair) solid var(--rule)}\n/* pace */\n.pp-pace{margin:var(--sp-sm) 0 0;font-size:var(--type-floor);color:var(--ink2);max-width:var(--measure-lead)}\n.pp-pace b{color:var(--ink);margin-right:var(--sp-xs)}\n.pp-pad{padding:var(--sp-sm) var(--sp-md) var(--sp-sm)}\n.pc{margin:0}\n.pc-nav{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-xs) var(--sp-sm);margin:0 0 var(--sp-sm)}\n.pc-hint{font-size:var(--type-floor);color:var(--ink2)}\n.pc-sc{overflow-x:auto;overflow-y:hidden;cursor:grab;border:var(--bw-hair) solid var(--rule);\n  border-radius:var(--r-box);background:var(--card);overscroll-behavior-x:contain}\n.pc-sc.pc-drag{cursor:grabbing;user-select:none}\n.pc-write{--pc-c:var(--accent)}\n.pc-review{--pc-c:var(--warn)}\n.pc-in{position:relative;padding:3rem 0 0;min-width:100%}\n.pc-plot{position:relative;height:11rem;border-bottom:var(--bw-hair) solid var(--rule2)}\n.pc-pr,.pc-fr{position:absolute;top:-3rem;bottom:0;left:0}\n.pc-fr{right:0}\n.pc-pr{background:var(--sunk);border-right:var(--bw-hair) solid var(--rule2)}\n.pc-pr .pc-b,.pc-pr .pc-n,.pc-fr .pc-b,.pc-fr .pc-n{position:absolute}\n.pc-rn{position:absolute;top:.3rem;left:.4rem;font:var(--w-bold) var(--type-floor)/1.2 var(--sans);\n  color:var(--ink2);white-space:nowrap}\n.pc-pr .pc-rn{white-space:normal;right:.4rem}\n.pc-fr .pc-rn{left:1.2rem;color:color-mix(in srgb,var(--pc-c) 70%,var(--ink))}\n.pc-b{bottom:0;box-sizing:border-box;border-left:2px solid transparent;background-clip:padding-box;\n  border-radius:2px 2px 0 0}\n.pc-k{background-color:var(--pc-c)}\n.pc-k.pc-d{opacity:.75}\n.pc-b.pc-0{height:2px !important;background-color:var(--rule2);opacity:1}\n.pc-b.pc-pw{background-color:color-mix(in srgb,var(--ink2) 40%,var(--card));border-left-width:4px}\n.pc-b.pc-pw.pc-pd{background-color:color-mix(in srgb,var(--ink2) 75%,var(--card))}\n.pc-b.pc-pw.pc-pd:hover{background-color:var(--ink)}\n.pc-b.pc-pw.pc-pd.pc-0{background-color:var(--rule2)}\n.pc-b.pc-cut{border-top:3px double var(--ink)}\n.pc-n{text-align:center;font:var(--w-mid) var(--type-floor)/1.1 var(--sans);color:var(--ink);\n  white-space:nowrap;font-variant-numeric:tabular-nums}\n.pc-n-cut{z-index:2}\n.pc-now{position:absolute;top:-3rem;bottom:-1.4rem;border-left:3px solid var(--ink);z-index:3}\n.pc-now span{position:absolute;top:1.5rem;left:4px;font:var(--w-bold) var(--type-floor)/1.2 var(--sans);\n  color:var(--ink);background:var(--card);padding:0 3px;white-space:nowrap}\n.pc-line{position:absolute;left:0;right:0;z-index:2;\n  border-top:var(--bw-strong) dashed color-mix(in srgb,var(--pc-c) 70%,var(--ink))}\n.pc-line span{position:absolute;font:var(--w-mid) var(--type-floor)/1.2 var(--sans);\n  color:color-mix(in srgb,var(--pc-c) 70%,var(--ink));background:var(--card);padding:0 var(--sp-xs);white-space:nowrap}\n.pc-zoom{display:flex;align-items:center;gap:var(--sp-sm);flex:1 1 20rem;max-width:32rem;\n  border:var(--bw-hair) solid var(--rule);border-radius:var(--r-box);padding:var(--sp-xs) var(--sp-sm)}\n.pc-zb{min-width:2.6rem;justify-content:center;font-weight:700;font-size:var(--type-panel)}\n.pc-zb[aria-disabled="true"]{opacity:.45;pointer-events:none}\n.pc-zs{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}\n.pc-zr{width:100%;margin:0;accent-color:var(--accent)}\n.pc-zls{list-style:none;margin:0;padding:0;display:flex;justify-content:space-between;gap:var(--sp-xs)}\n.pc-zv{font-size:var(--type-floor);color:var(--ink2);text-decoration:none;padding:2px 0;border-bottom:2px solid transparent}\n.pc-zv:hover{color:var(--ink)}\n.pc-zv.pc-zon{color:var(--ink);font-weight:700;border-bottom-color:var(--accent)}\n.pc-key{display:flex;gap:var(--sp-xs) var(--sp-lg);flex-wrap:wrap;margin:0 0 var(--sp-sm);font-size:var(--type-floor);color:var(--ink2)}\n.pc-key span{display:inline-flex;gap:var(--sp-xs);align-items:center}\n.pc-key i{display:inline-block;width:1.1rem;height:.7rem;border-radius:2px}\n.pc-kp{background:var(--pc-c)}\n.pc-kpw{background:color-mix(in srgb,var(--ink2) 40%,var(--card));border:var(--bw-hair) solid var(--rule2)}\n.pc-key i.pc-kl{height:0;border-top:var(--bw-strong) dashed color-mix(in srgb,var(--pc-c) 70%,var(--ink));border-radius:0}\n.pc-key i.pc-kt{height:0;border-top:var(--bw-strong) dotted var(--ink);border-radius:0}\n.pc-line span.pc-up{bottom:3px}\n.pc-line span.pc-dn{top:3px}\n.pc-ax{position:relative;height:1.4rem;font-size:var(--type-floor);color:var(--ink2)}\n.pc-ax span{position:absolute;top:2px;white-space:nowrap;border-left:var(--bw-hair) solid var(--rule2);\n  padding-left:2px}\n.pc figcaption{font-size:var(--type-floor);color:var(--ink2);margin-top:var(--sp-xs)}\n.pp-part{margin:var(--sp-lg) 0 var(--sp-sm);font:var(--w-bold) var(--type-panel)/var(--lh-title) var(--serif)}\n/* the team as cards (pp-tc: the tasks page owns tc, its copy bar) */\n.pp-tcs{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(15rem,1fr));\n  gap:var(--sp-sm)}\n.pp-tc{display:flex;flex-direction:column;border:var(--bw-hair) solid var(--rule);border-radius:var(--r-box);\n  padding:var(--sp-sm) var(--sp-md);font-size:var(--type-floor)}\n.pp-tc.pp-tc-j{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}\n.pp-tc p{margin:0}\n.pp-tc p + p{margin-top:var(--sp-xs)}\n.pp-tc-n{font-weight:var(--w-bold);color:var(--ink)}\n.pp-tc-r,.pp-tc-f{color:var(--ink2)}\n/* where a pace comes from: the last weeks as a strip of bars */\n.ps{display:inline-flex;align-items:flex-end;gap:2px;height:1.1rem;vertical-align:-2px;margin-left:var(--sp-xs)}\n.ps i{display:block;width:5px;min-height:2px;background:var(--accent);opacity:.6;border-radius:1px}\n.ps i:last-child{opacity:1}\n/* the coming weeks: what a row counts */\n.pp-tl th.pp-tn small{display:block;font-weight:var(--w-body);color:var(--ink2);white-space:nowrap}\n.pp-tl tr.pp-t2 th.pp-tn{padding-top:0}\n.pp-tl td.t-zero a{color:var(--ink2);font-weight:var(--w-body)}\n/* the target on the pace chart */\n.pc-line.pc-tgt{border-top-style:dotted;border-color:var(--ink)}\n.pc-line.pc-tgt span{color:var(--ink)}\n.ps.ps-r i{background:var(--warn)}\n/* how full each person\'s time is: a bar divided by kind */\n.fbs{list-style:none;margin:0;padding:0;display:grid;gap:var(--sp-sm)}\n.fbs li{display:grid;grid-template-columns:minmax(6rem,10rem) 1fr;gap:var(--sp-sm);align-items:start}\n.fb-h{margin:var(--sp-m) 0 var(--sp-xs);font:var(--w-bold) var(--type-floor)/1.2 var(--sans);color:var(--ink2)}\n.fb-n{font-size:var(--type-floor);overflow-wrap:anywhere}\n.fbw{min-width:0}\n.fb-a{display:block;text-decoration:none}\n.fb{display:flex;height:.9rem;border-radius:3px;overflow:hidden;background:var(--card);\n  border:var(--bw-hair) solid var(--rule2)}\n.fb i,.fb-key i{display:block;height:100%}\n.fb-key i{display:inline-block;width:1.1rem;height:.7rem;border-radius:2px}\n.fb-write{background:var(--accent)}\n.fb-review{background:var(--warn)}\n.fb-wait{background:repeating-linear-gradient(135deg,var(--rule2) 0 2px,transparent 2px 5px)}\n.fb-left{background:var(--card);box-shadow:inset 0 0 0 1px var(--rule2)}\n.fb-l{margin:2px 0 0;font-size:var(--type-floor);color:var(--ink2)}\n@media (max-width:40rem){.fbs li{grid-template-columns:1fr}}\n/* who is busy until when */\n.wb{position:relative;margin-top:var(--sp-md)}\n.wb-row{position:relative;height:1.3rem;font-size:var(--type-floor);color:var(--ink2)}\n.wb-row span{position:absolute;top:0;white-space:nowrap;padding-left:3px;border-left:var(--bw-hair) solid var(--rule2)}\n.wb-row span.wb-rt{transform:translateX(-100%);border-left:0;border-right:var(--bw-hair) solid var(--rule2);\n  padding:0 3px 0 0}\n.wb-row.wb-mk span{color:var(--ink);font-weight:var(--w-mid);border-color:var(--ink)}\n.wb-row.wb-now span{color:var(--accent);font-weight:var(--w-bold);border-color:var(--accent)}\n.wb-ls{position:relative;margin-top:var(--sp-xs)}\n.wb-lo{list-style:none;margin:0;padding:0}\n.wb-l + .wb-l{margin-top:var(--sp-sm)}\n.wb-h{margin:0 0 2px;font-size:var(--type-floor)}\n.wb-t{position:relative;height:2.6rem;background:var(--sunk);border-radius:3px}\n.wb-s{position:absolute;top:0;bottom:0;border-radius:3px;overflow:hidden;padding:2px var(--sp-xs);\n  font:var(--w-mid) var(--type-floor)/1.15 var(--sans);color:var(--ink);display:flex;align-items:center}\n.wb-s.wb-top{bottom:50%}.wb-s.wb-bot{top:50%}\n.wb-w{background:color-mix(in srgb,var(--good) 45%,var(--card))}\n.wb-r{background:color-mix(in srgb,var(--accent) 35%,var(--card))}\n.wb-e{background:var(--card);border:var(--bw-strong) dashed var(--warn);color:var(--ink)}\n.wb-ln{position:absolute;top:0;bottom:0;width:0;border-left:var(--bw-strong) solid var(--ink);pointer-events:none;z-index:1}\n.wb-ln.wb-lnow{border-left-color:var(--accent)}\n.wb-try{margin:var(--sp-md) 0 0;font-weight:var(--w-mid)}\n'
 JS = '\n(function(){\ndocument.addEventListener("DOMContentLoaded",function(){\n  var el=document.getElementById("pp-data");\n  if(!el){return;}\n  var D=JSON.parse(el.textContent),NS="http://www.w3.org/2000/svg";\n  var svg=document.getElementById("pp-svg"),lines=document.getElementById("pp-lines"),\n      box=document.getElementById("pp-map"),cardEl=document.getElementById("pp-card"),\n      ring=document.getElementById("pp-ring");\n  var path=D.path||0,task=D.task||"",su={},k;\n  for(k in D.pl){D.pl[k].forEach(function(q){(su[q]=su[q]||[]).push(k);});}\n  function esc(t){return String(t).replace(/[&<>"]/g,function(c){\n    return {"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;"}[c];});}\n  function line(a,b,c){var A=D.t[a],B=D.t[b];if(!A||!B){return;}\n    var l=document.createElementNS(NS,"line"),h=D.sq/2;\n    l.setAttribute("x1",A[0]+D.sq);l.setAttribute("y1",A[1]+h);\n    l.setAttribute("x2",B[0]);l.setAttribute("y2",B[1]+h);\n    if(c){l.setAttribute("class",c);}lines.appendChild(l);}\n  function split(o,x){return o+" of theirs, "+x+" of other people\'s";}\n  function card(){\n    if(!cardEl){return;}\n    var t=task&&D.t[task];\n    if(!t){cardEl.innerHTML=\'<p class="pp-note">\'+esc(D.hint)+\'</p>\';return;}\n    cardEl.innerHTML=\'<p><a class="tk" href="\'+esc(t[9])+\'">\'+esc(task)+\'</a> \'+\n      \'<span class="cpw"><button class="cp" type="button" data-copy="\'+esc(task)+\n      \'" data-said="Copied \'+esc(task)+\'">Copy key</button><span class="vh" role="status" aria-live="polite"></span></span></p>\'+\n      \'<p class="pp-ct">\'+esc(t[3])+\'</p><p>\'+D.pills[t[2]]+\'</p><p>\'+esc(t[4])+\'</p>\'+\n      \'<dl><dt>Waits for</dt><dd>\'+esc(split(t[5],t[6]))+\'</dd><dt>Opens</dt><dd>\'+\n      esc(split(t[7],t[8]))+\'</dd></dl>\'+\n      \'<p><a href="\'+esc(t[9])+\'">Open the task&#8217;s page</a> &#183; \'+\n      \'<a href="#" data-close="1">Close</a></p>\';\n  }\n  function draw(){\n    var on={},i,p;\n    lines.textContent="";\n    if(path&&D.paths[path-1]){p=D.paths[path-1];\n      for(i=0;i<p.length;i++){on[p[i]]=1;if(i){line(p[i-1],p[i],"pp-lp");}}}\n    if(task&&D.t[task]){(D.pl[task]||[]).forEach(function(q){line(q,task,"");});\n      (su[task]||[]).forEach(function(s){line(task,s,"");});}\n    svg.classList.toggle("lit",!!path);\n    var ks=svg.querySelectorAll(".pp-k");\n    for(i=0;i<ks.length;i++){var kk=ks[i].getAttribute("data-key");\n      ks[i].classList.toggle("on",!!on[kk]);}\n    if(task&&D.t[task]){ring.setAttribute("x",D.t[task][0]-3);ring.setAttribute("y",D.t[task][1]-3);\n      ring.setAttribute("visibility","visible");}else{ring.setAttribute("visibility","hidden");}\n    var bs=document.querySelectorAll(".pp-pb[data-path]");\n    for(i=0;i<bs.length;i++){bs[i].setAttribute("aria-pressed",\n      (+bs[i].getAttribute("data-path")===path)?"true":"false");}\n    var ls=document.querySelectorAll(".pp-lane");\n    for(i=0;i<ls.length;i++){ls[i].classList.toggle("on",+ls[i].getAttribute("data-path")===path);}\n    if(path>10){var m=document.querySelector(".pp-more");if(m){m.open=true;}}\n    card();\n    try{var u=new URL(location.href);u.searchParams.set("tab","map");\n      if(path){u.searchParams.set("path",path);}else{u.searchParams.delete("path");}\n      if(task){u.searchParams.set("task",task);}else{u.searchParams.delete("task");}\n      u.hash="";history.replaceState(null,"",u.toString());}catch(e){}\n  }\n  function show(key){var t=D.t[key];if(!t){return;}\n    box.scrollLeft=Math.max(0,t[0]-box.clientWidth/2);box.scrollTop=Math.max(0,t[1]-box.clientHeight/2);}\n  document.addEventListener("click",function(e){\n    var a=e.target&&e.target.closest?e.target.closest("[data-path],[data-key],[data-close]"):null;\n    if(!a||!document.getElementById("pp-data")){return;}\n    if(e.target.closest(".cpw")){return;}\n    if(e.ctrlKey||e.metaKey||e.shiftKey){return;}\n    e.preventDefault();\n    if(a.hasAttribute("data-close")){task="";draw();return;}\n    var fromLane=!!a.closest(".pp-lanes");\n    if(a.hasAttribute("data-path")){var n=+a.getAttribute("data-path");\n      path=(a.classList.contains("pp-pb")&&n===path&&!a.hasAttribute("data-key"))?0:n;}\n    if(a.hasAttribute("data-key")){task=a.getAttribute("data-key");}\n    draw();\n    if(fromLane){box.scrollIntoView({block:"start"});\n      show(task||(path&&D.paths[path-1]?D.paths[path-1][0]:""));}\n    else if(!a.hasAttribute("data-key")&&path&&D.paths[path-1]){show(D.paths[path-1][0]);}\n  });\n  draw();\n  if(task){show(task);}else if(path&&D.paths[path-1]){show(D.paths[path-1][0]);}\n});\n})();\n(function(){\n/* the pace chart: open at today, drag it with the mouse (a finger scrolls it natively),\n   and the two buttons slide it to the past or to today */\ndocument.addEventListener("DOMContentLoaded",function(){\n  var scs=document.querySelectorAll(".pc-sc[data-pc]");\n  Array.prototype.forEach.call(scs,function(sc){\n    var fig0=sc.closest(".pc");\n    function nowEl(){return sc.querySelector(".pc-now");}\n    function today(){var n=nowEl();return n?Math.max(0,n.offsetLeft-24):0;}\n    sc.scrollLeft=today();\n    /* zoom: the other level waits in the figure\'s template; swap the two, keep today in place */\n    var LV=["months","weeks","days","numbers"],last=0;\n    function cur(){return fig0?fig0.getAttribute("data-level"):"days";}\n    function zoom(to){\n      if(!fig0||cur()===to||LV.indexOf(to)<0){return;}\n      var from=cur(),q=function(l){return fig0.querySelector(\'template.pc-alt[data-level="\'+l+\'"]\');};\n      var tIn=q(to),tOut=q(from),now=sc.querySelector(".pc-in");\n      if(!tIn||!tOut||!now){return;}\n      var n=nowEl(),off=n?n.offsetLeft-sc.scrollLeft:24;\n      var next=tIn.content.querySelector(".pc-in");if(!next){return;}\n      next=document.importNode(next,true);\n      tIn.content.textContent="";tOut.content.textContent="";tOut.content.appendChild(now);\n      sc.appendChild(next);\n      fig0.setAttribute("data-level",to);\n      var i=LV.indexOf(to),zr=fig0.querySelector(".pc-zr");if(zr){zr.value=i;}\n      Array.prototype.forEach.call(fig0.querySelectorAll(".pc-zv"),function(b){\n        var on=b.getAttribute("data-pc-zoom")===to;b.classList.toggle("pc-zon",on);\n        if(on){b.setAttribute("aria-current","true");}else{b.removeAttribute("aria-current");}});\n      Array.prototype.forEach.call(fig0.querySelectorAll("[data-pc-step]"),function(b){\n        var j=i+(+b.getAttribute("data-pc-step"));\n        if(j<0||j>=LV.length){b.setAttribute("aria-disabled","true");}else{b.removeAttribute("aria-disabled");}});\n      n=nowEl();sc.scrollLeft=Math.max(0,(n?n.offsetLeft:0)-off);\n    }\n    function step(d){zoom(LV[Math.max(0,Math.min(LV.length-1,LV.indexOf(cur())+d))]);}\n    Array.prototype.forEach.call(fig0?fig0.querySelectorAll("[data-pc-zoom]"):[],function(b){\n      b.addEventListener("click",function(e){e.preventDefault();zoom(b.getAttribute("data-pc-zoom"));});});\n    Array.prototype.forEach.call(fig0?fig0.querySelectorAll("[data-pc-step]"):[],function(b){\n      b.addEventListener("click",function(e){e.preventDefault();step(+b.getAttribute("data-pc-step"));});});\n    var zr0=fig0?fig0.querySelector(".pc-zr"):null;\n    if(zr0){zr0.hidden=false;zr0.addEventListener("input",function(){zoom(LV[+zr0.value]);});}\n    sc.addEventListener("wheel",function(e){\n      if(!e.ctrlKey||!e.deltaY){return;}\n      e.preventDefault();var t=Date.now();if(t-last<250){return;}last=t;step(e.deltaY<0?1:-1);},{passive:false});\n    var down=false,x0=0,s0=0,moved=false;\n    sc.addEventListener("pointerdown",function(e){\n      if(e.pointerType!=="mouse"||e.button!==0){return;}\n      down=true;moved=false;x0=e.clientX;s0=sc.scrollLeft;sc.classList.add("pc-drag");});\n    sc.addEventListener("pointermove",function(e){\n      if(!down){return;}if(Math.abs(e.clientX-x0)>3){moved=true;}\n      sc.scrollLeft=s0-(e.clientX-x0);});\n    function up(){down=false;sc.classList.remove("pc-drag");}\n    sc.addEventListener("pointerup",up);sc.addEventListener("pointerleave",up);\n    sc.addEventListener("click",function(e){if(moved){e.preventDefault();moved=false;}},true);\n    var fig=sc.closest(".pc");\n    Array.prototype.forEach.call(fig?fig.querySelectorAll("[data-pc-go]"):[],function(b){\n      b.addEventListener("click",function(e){e.preventDefault();\n        var to=b.getAttribute("data-pc-go")==="past"?0:today();\n        try{sc.scrollTo({left:to,behavior:"smooth"});}catch(err){sc.scrollLeft=to;}});});\n  });\n});\n})();\n'
-TABS = [('now', 'Now'), ('next', 'Next'), ('waiting', 'Waiting'), ('map', 'Map and paths'), ('calendar', 'Calendar'), ('pace', 'Pace')]
+TABS = [('now', 'Now'), ('next', 'Next'), ('waiting', 'Waiting'), ('hours', 'Hour by hour'), ('map', 'Map and paths'), ('calendar', 'Calendar'), ('pace', 'Pace')]
 MAP_CELL, MAP_SQ, MAP_PAD = (22, 14, 10)
 PATH_BUTTONS = 10
 LANES_PAGE = 20
@@ -326,13 +326,16 @@ def _layout(ctx, pid):
 def _why_sentence(ctx, pid, k):
     st = ctx.states.get(k)
     if st == 'ready':
-        return 'Everything before it is merged, so they can start it now.'
-    if st == 'doing':
-        return 'They have started it.'
-    if st == 'review':
-        return 'Their code for it is in review.'
-    why = _why_words(ctx, pid, k)
-    return 'Blocked: it can start %s.' % why if why else 'Blocked by work before it.'
+        said = 'Everything before it is merged, so they can start it now.'
+    elif st == 'doing':
+        said = 'They have started it.'
+    elif st == 'review':
+        said = 'Their code for it is in review.'
+    else:
+        why = _why_words(ctx, pid, k)
+        said = 'Blocked: it can start %s.' % why if why else 'Blocked by work before it.'
+    other = review_by_another(ctx.plan, k)
+    return '%s %s' % (said, other) if other else said
 
 def _map_href(pid, path=None, task=None, **query):
     return href(_base(pid), tab='map', path=str(path) if path else None, task=task, **query)
@@ -495,7 +498,7 @@ def _idle_days(ctx, pid):
 
     def make():
         axis = ctx.plan.get('axis') or {}
-        per_day, t0 = (axis.get('minutes_per_day'), axis.get('t0') or 0)
+        per_day = axis.get('minutes_per_day')
         if not per_day:
             return {}
         starts = _starts(ctx, pid)
@@ -509,8 +512,8 @@ def _idle_days(ctx, pid):
             k = at.get(b)
             held = bool(k and k in ctx.open and ('review' in _before(ctx, pid, k)))
             note = 'waiting for review' if held else 'waiting: none of theirs can start yet'
-            for i in range((a - t0) // per_day, (b - t0) // per_day + 1):
-                d = date_of(ctx.plan, t0 + i * per_day)
+            for i in range(a // per_day, b // per_day + 1):
+                d = date_of(ctx.plan, i * per_day)
                 if d and d not in starts:
                     out.setdefault(d, note)
         return out
@@ -739,6 +742,13 @@ def _short_day(iso):
         return str(iso)
     return '%d %s' % (d.day, MONTH_NAMES[d.month - 1][:3])
 
+def _day_words(iso):
+    try:
+        d = date.fromisoformat(str(iso))
+    except ValueError:
+        return str(iso)
+    return '%s %d %s' % (('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')[d.weekday()], d.day, MONTH_NAMES[d.month - 1][:3])
+
 def pace_from(people, pid, role):
     s = _pace_shape(people, pid, role)
     unit = 'task' if role == 'write' else 'review'
@@ -755,6 +765,35 @@ def pace_from(people, pid, role):
     if isinstance(s.get('count'), int) and s.get('week'):
         out += '%s in the week of %s, ' % (_count(s['count'], unit), _short_day(s['week']))
     return out + '%s a day' % _rate(meas)
+
+def sessions_of(people, pid, role):
+    row = people.row(pid)
+    role_ = row.get('role')
+    if role == 'write':
+        n = row.get('parallel') if role_ in ('developer', 'joker') else None
+    else:
+        n = row.get('review_parallel') if role_ == 'joker' else row.get('parallel') if role_ == 'reviewer' else None
+    return n if isinstance(n, int) and (not isinstance(n, bool)) and (n > 1) else 1
+
+def sessions_words(people, pid, role):
+    n = sessions_of(people, pid, role)
+    if n <= 1:
+        return ''
+    s = _pace_shape(people, pid, role) or {}
+    if isinstance(s.get('measured'), (int, float)):
+        of = 'the forced pace' if s.get('forced') else 'the measured pace'
+        return 'Forced: %d sessions at once (measured with 1): plans %d × %s.' % (n, n, of)
+    if isinstance(s.get('used'), (int, float)) or _given(people, pid, role):
+        return 'Forced: %d sessions at once (the pace given is for 1): plans %d × the pace given.' % (n, n)
+    return 'Forced: %d sessions at once: plans %d %s side by side, each timed from its own hours.' % (n, n, 'tasks' if role == 'write' else 'reviews')
+
+def _given(people, pid, role):
+    row = people.row(pid)
+    if role == 'write':
+        v = row.get('velocity')
+    else:
+        v = row.get('review_velocity') if row.get('role') == 'joker' else row.get('velocity')
+    return isinstance(v, (int, float)) and (not isinstance(v, bool)) and (v > 0)
 
 def pace_strip(people, pid, role, last=8):
     s = _pace_shape(people, pid, role)
@@ -811,6 +850,7 @@ WEEK_W = 2.4
 MONTH_W = 5.0
 PAST_MIN = 9.0
 NUM_W = 2.2
+PAST_DAY_W = 1.3
 PC_LEVELS = ('months', 'weeks', 'days', 'numbers')
 PC_SAID = {'months': 'a rectangle a month', 'weeks': 'a rectangle a week', 'days': 'a bar a day', 'numbers': 'a bar a day with its number on it'}
 MIN_COMING = 10
@@ -828,6 +868,31 @@ def past_weeks(people, pid, role):
     s = _pace_shape(people, pid, role)
     out = [(str(w[0]), w[1]) for w in (s or {}).get('weeks') or [] if isinstance(w, (list, tuple)) and len(w) == 2 and isinstance(w[1], (int, float)) and (not isinstance(w[1], bool)) and (w[1] >= 0)]
     return sorted(out)
+
+def past_days(plan, pid, role, past):
+    history = (plan.get('parameters') or {}).get('pace_history')
+    events = history.get('events') if isinstance(history, dict) else None
+    if not pid or not past or (not isinstance(events, list)):
+        return []
+    try:
+        end = date.fromisoformat(str(history.get('measured_on'))[:10])
+        first = date.fromisoformat(str(past[0][0])[:10])
+    except ValueError:
+        return []
+    kind = 'written' if role == 'write' else 'reviewed'
+    counts = {}
+    for e in events:
+        if isinstance(e, dict) and e.get('kind') == kind and (e.get('who') == pid):
+            day = str(e.get('day'))[:10]
+            counts[day] = counts.get(day, 0) + 1
+    weekdays, holidays = _working(plan)
+    out, d = ([], first)
+    while d < end:
+        iso = d.isoformat()
+        if d.weekday() in weekdays and iso not in holidays or counts.get(iso):
+            out.append((iso, counts.get(iso, 0)))
+        d += timedelta(days=1)
+    return out
 
 def _week_days(plan):
     return len((plan.get('parameters') or {}).get('working_days') or []) or 5
@@ -864,15 +929,16 @@ def gap_words(plan, p, role, mean):
     gap_ = mean - per_day
     return 'Each %s is asked for %s %ss a day. The plan has them %s %s a day over the coming 8 weeks: %s.' % ('writer' if role == 'write' else 'reviewer', _rate(per_day), p['unit'], 'write' if role == 'write' else 'pass', _rate(mean), 'on the target' if abs(gap_) < 0.05 else '%s %s the target' % (_rate(abs(gap_)), 'short of' if gap_ < 0 else 'above'))
 
-def pace_chart(plan, p, label, target=None, past=(), key='pc', role=None, nothing='', zoom='days', link=None):
+def pace_chart(plan, p, label, target=None, past=(), key='pc', role=None, nothing='', zoom='days', link=None, pid=None):
     role = role or ('write' if p['unit'] == 'task' else 'review')
     axis = (plan.get('axis') or {}).get('days') or []
     if not axis or p['rate'] is None:
         return ''
     zoom = zoom if zoom in PC_LEVELS else 'days'
     past = list(past)
-    live = _pc_level(plan, p, zoom, past, target, key, role, True)
-    others = ''.join(('<template class="pc-alt" data-level="%s">%s</template>' % (lv, '' if lv == zoom else _pc_level(plan, p, lv, past, target, key, role, False)) for lv in PC_LEVELS))
+    daily = past_days(plan, pid, role, past)
+    live = _pc_level(plan, p, zoom, past, target, key, role, True, daily)
+    others = ''.join(('<template class="pc-alt" data-level="%s">%s</template>' % (lv, '' if lv == zoom else _pc_level(plan, p, lv, past, target, key, role, False, daily)) for lv in PC_LEVELS))
     n = PC_LEVELS.index(zoom)
 
     def zb(i, word, said):
@@ -884,11 +950,11 @@ def pace_chart(plan, p, label, target=None, past=(), key='pc', role=None, nothin
     nav = '<div class="pc-nav">%s%s<a class="btn" href="#%s-today" data-pc-go="today">Today</a><span class="pc-hint">Drag the chart to move in time; Ctrl and the wheel zoom.</span></div>' % (ctl, '<a class="btn" href="#%s-past" data-pc-go="past">The past</a>' % key if past else '', key)
     none = '' if past else '<p class="pp-note">No past to show: the tracker measured no week for them.</p>'
     kind = KIND_WORDS[role]
-    keyrow = '<p class="pc-key">%s<span><i class="pc-kp"></i>planned %s</span><span><i class="pc-kl"></i>their pace</span>%s</p>' % ('<span><i class="pc-kpw"></i>measured week</span>' if past else '', kind, '<span><i class="pc-kt"></i>the target</span>' if target else '')
-    foot = 'Grey: what the tracker measured, a week at a time; %s: what the plan has them do from today.' % ('teal' if role == 'write' else 'amber') if past else 'What the plan has them do from today, in %s.' % ('teal' if role == 'write' else 'amber')
+    keyrow = '<p class="pc-key">%s<span><i class="pc-kp"></i>planned %s</span><span><i class="pc-kl"></i>their pace</span>%s</p>' % ('<span><i class="pc-kpw"></i>measured %s</span>' % ('day or week' if daily else 'week') if past else '', kind, '<span><i class="pc-kt"></i>the target</span>' if target else '')
+    foot = 'Grey: what the tracker measured, %s; %s: what the plan has them do from today.' % ("a working day at a time (from the pace history's events) at days and numbers, a week or a month at a time zoomed out" if daily else 'a week at a time', 'teal' if role == 'write' else 'amber') if past else 'What the plan has them do from today, in %s.' % ('teal' if role == 'write' else 'amber')
     return '<figure class="pc pc-%s" data-level="%s">%s%s%s<div class="pc-sc" tabindex="0" role="region" aria-label="%s" data-pc="%s">%s</div>%s<figcaption>%s%s</figcaption></figure>' % (role, zoom, nav, none, keyrow, esc(label + ', scrolls sideways'), esc(key), live, others, esc(foot), ' ' + esc(nothing) if nothing else '')
 
-def _pc_level(plan, p, level, past, target, key, role, ids):
+def _pc_level(plan, p, level, past, target, key, role, ids, daily=()):
     axis = (plan.get('axis') or {}).get('days') or []
     last = max(p['days']) if p['days'] else -1
     days = axis[:max(last + 1, min(MIN_COMING, len(axis)))]
@@ -920,6 +986,11 @@ def _pc_level(plan, p, level, past, target, key, role, ids):
         cols = [(d['text'], c, 1) for d, c in zip(days, counts)]
         per = [c / float(wd) for _w, c in past]
         rate, tgt, pw, cw = (p['rate'], target, PAST_WK, NUM_W if level == 'numbers' else COMING_W)
+        if daily:
+            past = list(daily)
+            per = [float(c) for _d, c in past]
+            pw = max(cw, PAST_DAY_W)
+    by_day = bool(daily) and (not weeks)
     keep = [c for _t, c, _n in cols] + [rate] + ([tgt] if tgt else [])
     vs = sorted(per)
     cap = CUT_OVER * max([vs[len(vs) // 2] if vs else 0] + keep + [1])
@@ -932,7 +1003,15 @@ def _pc_level(plan, p, level, past, target, key, role, ids):
         v, left = (per[n], pad + pw * n)
         cut = v > cap
         h = 100.0 if cut else 100.0 * v / hi
-        said = '%s: %s measured' % (_month_name(week) if months else 'week of ' + _short_day(week), _count(int(c), unit) if c == int(c) else '%s %ss' % (_rate(c), unit))
+        said = '%s: %s measured' % (_month_name(week) if months else _day_words(week) if by_day else 'week of ' + _short_day(week), _count(int(c), unit) if c == int(c) else '%s %ss' % (_rate(c), unit))
+        if by_day:
+            olds.append('<i class="pc-b pc-pw pc-pd%s%s" style="left:%.2frem;width:%.2frem;height:%.1f%%" title="%s"></i>' % (' pc-cut' if cut else '', '' if c else ' pc-0', left, pw, h, esc(said)))
+            if level == 'numbers' and c:
+                olds.append('<span class="pc-n" style="left:%.2frem;width:%.2frem;bottom:calc(%.1f%% + 2px)">%s</span>' % (left, pw, h, num(c)))
+            prev = past[n - 1][0] if n else None
+            if prev is None or (date.fromisoformat(week) - date.fromisoformat(prev)).days > 1:
+                ticks.append('<span style="left:%.2frem">%s</span>' % (left, esc(_short_day(week))))
+            continue
         olds.append('<i class="pc-b pc-pw%s" style="left:%.2frem;width:%.2frem;height:%.1f%%" title="%s"></i><span class="pc-n%s" style="left:%.2frem;width:%.2frem;bottom:%s">%s</span>' % (' pc-cut' if cut else '', left, pw, h, esc(said), ' pc-n-cut' if cut else '', left, pw, 'auto;top:2px' if cut else 'calc(%.1f%% + 2px)' % h, esc(_rate(c))))
         if months:
             ticks.append('<span style="left:%.2frem">%s</span>' % (left, esc(_month_name(week))))
@@ -969,9 +1048,9 @@ def _pc_level(plan, p, level, past, target, key, role, ids):
     if tgt:
         names.append('<div class="pc-line pc-tgt" style="bottom:%.1f%%"><span class="%s" style="left:%.2frem">%s</span></div>' % (100.0 * tgt / hi, 'pc-dn' if up and low > 0.15 else 'pc-up', x0 + 0.4, esc(tgt_word)))
     now = '<div class="pc-now"%s style="left:%.2frem"><span>today, %s</span></div>' % (' id="%s-today"' % key if ids else '', x0, esc(axis[0]['text']))
-    region_past = '<div class="pc-pr"%s style="width:%.2frem"><span class="pc-rn">the past: what the tracker measured, by %s</span>%s</div>' % (' id="%s-past"' % key if ids else '', x0, 'month' if months else 'week', ''.join(olds)) if past else ''
+    region_past = '<div class="pc-pr"%s style="width:%.2frem"><span class="pc-rn">the past: what the tracker measured, by %s</span>%s</div>' % (' id="%s-past"' % key if ids else '', x0, 'month' if months else 'day' if by_day else 'week', ''.join(olds)) if past else ''
     region_plan = '<div class="pc-fr" style="left:%.2frem"><span class="pc-rn">the plan: from today</span>%s</div>' % (x0, ''.join(news))
-    aria = '%s, %s: %s; the plan from today, %s; %s.%s' % (KIND_WORDS[role], per_word, '; '.join(('%s: %s' % (_month_name(w) if months else 'week of ' + _short_day(w), _rate(c)) for w, c in past)) or 'no measured week', '; '.join(('%s: %s' % (t, c) for t, c, _n in cols)), line_word, ' ' + tgt_word + '.' if tgt_word else '')
+    aria = '%s, %s: %s; the plan from today, %s; %s.%s' % (KIND_WORDS[role], per_word, '; '.join(('%s: %s' % (_month_name(w) if months else _day_words(w) if by_day else 'week of ' + _short_day(w), _rate(c)) for w, c in past)) or 'no measured week', '; '.join(('%s: %s' % (t, c) for t, c, _n in cols)), line_word, ' ' + tgt_word + '.' if tgt_word else '')
     return '<div class="pc-in" data-level="%s" style="width:%.2frem"><div class="pc-plot" role="img" aria-label="%s">%s%s%s%s</div><div class="pc-ax" aria-hidden="true">%s</div></div>' % (level, width, esc(aria), region_past, region_plan, now, ''.join(names), ''.join(ticks))
 
 def held_by_writer(plan, pid):
@@ -1002,11 +1081,13 @@ def pace_line(ctx, pid):
     if pid in people.devs:
         w = pace(ctx.plan, people, ctx.states, pid, 'write')
         _m, last = last_written(ctx.plan, ctx.states, pid)
-        bits.append(esc('Writes %s.%s' % (w['words'], ' All theirs written %s.' % last if last else ' The plan has them write nothing.')) + pace_strip(people, pid, 'write'))
+        more = sessions_words(people, pid, 'write')
+        bits.append(esc('Writes %s.%s%s' % (w['words'], ' ' + more if more else '', ' All theirs written %s.' % last if last else ' The plan has them write nothing.')) + pace_strip(people, pid, 'write'))
     revs = _sched(ctx).get('reviewers') or {}
     if pid in revs or pid in people.revs:
         r = pace(ctx.plan, people, ctx.states, pid, 'review')
-        bits.append(esc('Reviews %s.' % r['words']) + pace_strip(people, pid, 'review'))
+        more = sessions_words(people, pid, 'review')
+        bits.append(esc('Reviews %s.%s' % (r['words'], ' ' + more if more else '')) + pace_strip(people, pid, 'review'))
     return '<p class="pp-pace"><b>Pace</b> %s</p>' % ' '.join(bits)
 
 def _planned_mean(plan, p):
@@ -1035,7 +1116,10 @@ def review_part(plan, people, states, pid, key='pr', zoom='days', link=None):
         planned = stat('Planned, coming 8 weeks', _rate(mean), 'reviews passed a day on average')
     figs = stats([stat('Their pace', _rate(r['rate']) if r['rate'] is not None else None, 'reviews a day, ' + (r['from'] if r['given'] else 'worked out from the plan')), planned, stat('Last review', last, 'the day their last review is done' if last else 'the plan gives them no review')])
     say = when_free_words(plan, states, pid, r) if free else gap_words(plan, r, 'review', mean)
-    chart = pace_chart(plan, r, 'Reviews they pass', target=None if free else review_target_per_day(plan), past=past_weeks(people, pid, 'review'), key=key, role='review', zoom=zoom, link=link) or '<p class="pp-note">The plan has no calendar to draw their days on.</p>'
+    more = sessions_words(people, pid, 'review')
+    if more:
+        say = ('%s %s' % (more, say)).strip()
+    chart = pace_chart(plan, r, 'Reviews they pass', target=None if free else review_target_per_day(plan), past=past_weeks(people, pid, 'review'), key=key, role='review', zoom=zoom, link=link, pid=pid) or '<p class="pp-note">The plan has no calendar to draw their days on.</p>'
     return figs + ('<p class="pp-say">%s</p>' % esc(say) if say else '') + card('What the plan has them review each day', chart)
 
 def _why_no_writing(ctx, pid, revs):
@@ -1062,9 +1146,12 @@ def _tab_pace(ctx, pid):
     nothing = '' if w['days'] else _why_no_writing(ctx, pid, revs)
     writing = [figs]
     gap = gap_words(plan, w, 'write', mean) if w['given'] else ''
+    more = sessions_words(ctx.people, pid, 'write')
+    if more:
+        gap = ('%s %s' % (more, gap)).strip()
     if gap:
         writing.append('<p class="pp-say">%s</p>' % esc(gap))
-    writing.append(card('What the plan has them write each day', pace_chart(plan, w, 'Tasks they write', target=target, past=past_weeks(ctx.people, pid, 'write'), key='pw', role='write', nothing=nothing, zoom=zoom, link=link) or '<p class="pp-note">%s</p>' % esc(nothing or 'The plan has no calendar to draw their days on.')))
+    writing.append(card('What the plan has them write each day', pace_chart(plan, w, 'Tasks they write', target=target, past=past_weeks(ctx.people, pid, 'write'), key='pw', role='write', nothing=nothing, zoom=zoom, link=link, pid=pid) or '<p class="pp-note">%s</p>' % esc(nothing or 'The plan has no calendar to draw their days on.')))
     if revs:
         reviewing = '<h2 class="pp-part">Reviewing</h2>' + review_part(plan, ctx.people, ctx.states, pid, zoom=zoom, link=link)
         writing = '<h2 class="pp-part">Writing</h2>' + ''.join(writing)
@@ -1226,7 +1313,8 @@ def fullness(plan, pid):
     wait = empty_ - left
     days = (plan.get('axis') or {}).get('days') or []
     pw, pr, pl, pwt = _shares([w, r, left, wait], avail)
-    return {'available': avail, 'write': w, 'review': r, 'left': left, 'wait': wait, 'pct': {'write': pw, 'review': pr, 'left': pl, 'wait': pwt}, 'left_from': _day(_day_text_of(plan, last)) if left else None, 'from': days[0]['text'] if days else '', 'to': _day((s.get('end') or {}).get('text') or '')}
+    places = max([n for n in (dev.get('places'), rev.get('places')) if isinstance(n, int) and (not isinstance(n, bool))] or [1])
+    return {'available': avail, 'write': w, 'review': r, 'left': left, 'wait': wait, 'pct': {'write': pw, 'review': pr, 'left': pl, 'wait': pwt}, 'places': places, 'left_from': _day(_day_text_of(plan, last)) if left else None, 'from': days[0]['text'] if days else '', 'to': _day((s.get('end') or {}).get('text') or '')}
 
 def _day_text_of(plan, minute):
     d = date_of(plan, minute)
@@ -1238,6 +1326,9 @@ FULL_HOW = 'How it is made: the minutes the plan has them writing or reviewing, 
 
 def full_words(f):
     pct, bits = (f['pct'], [])
+    n = f.get('places') or 1
+    if n > 1:
+        return 'busy %d%% of %d sessions at once: %s' % (pct['write'] + pct['review'], n, full_words(dict(f, places=1)))
     for k, word in (('write', 'writing'), ('review', 'reviewing')):
         if pct[k] or f[k]:
             bits.append('%d%% %s' % (pct[k], word))
@@ -1257,11 +1348,16 @@ def full_bar(f, link=None, name=''):
     if link:
         bar = '<a class="fb-a" href="%s" aria-label="%s">%s</a>' % (link, esc(name + ': ' + said), bar)
     return '<div class="fbw">%s<p class="fb-l">%s</p></div>' % (bar, esc(said))
+FULL_PLACES = ' Someone forced to several sessions at once has their working minutes counted once a session: 3 sessions is three times the minutes to fill.'
 
 def full_how(plan):
     days = (plan.get('axis') or {}).get('days') or []
-    end = _day(((plan.get('schedule') or {}).get('end') or {}).get('text') or '')
-    return FULL_HOW % (days[0]['text'] if days else 'the first day', end or 'the end')
+    sched = plan.get('schedule') or {}
+    end = _day((sched.get('end') or {}).get('text') or '')
+    said = FULL_HOW % (days[0]['text'] if days else 'the first day', end or 'the end')
+    if any((isinstance(x, dict) and (x.get('places') or 1) > 1 for name in ('developers', 'reviewers') for x in (sched.get(name) or {}).values())):
+        said += FULL_PLACES
+    return said
 
 def _full_block(ctx):
     people = ctx.people
@@ -1314,7 +1410,8 @@ def _team_cards(ctx):
             head = '%s %s' % (word, '%s %ss a day' % (_rate(p['rate']), p['unit']) if p['rate'] is not None else p['words'])
             if kind == 'write' and _both(ctx, pid) and (last_written(ctx.plan, ctx.states, pid)[0] is None):
                 head += ', but the plan has them write nothing'
-            lines.append('<p>%s</p><p class="pp-tc-f">%s%s</p>' % (esc(head), esc(p['from'] or 'worked out from the plan'), pace_strip(people, pid, kind)))
+            more = sessions_words(people, pid, kind)
+            lines.append('<p>%s</p><p class="pp-tc-f">%s%s</p>%s' % (esc(head), esc(p['from'] or 'worked out from the plan'), pace_strip(people, pid, kind), '<p class="pp-tc-f">%s</p>' % esc(more) if more else ''))
         who = link_person(people, pid) if pid in people.devs else '<a href="%s">%s</a>' % (href_reviewer(pid), esc(pid))
         cards.append('<li class="pp-tc%s"><p class="pp-tc-n">%s</p><p class="pp-tc-r">%s</p>%s<p>%s</p></li>' % (' pp-tc-j' if is_joker(people, pid) else '', who, esc(role), ''.join(lines), ' &#183; '.join(links)))
     return card('The team, and where each pace comes from', '<ul class="pp-tcs">%s</ul>' % ''.join(cards), actions='<a href="%s">See the review queue</a>' % href('/reviews') if revs else '')
@@ -1331,6 +1428,10 @@ def _tracker_note(ctx, pid):
     if theirs == 0 and picked == len(keys):
         return callout('info', 'None of their %s is assigned to them in the tracker. The plan picked them for these because nobody is assigned: that is a suggestion of who could take them, not an order.' % _count(len(keys), 'task'), 'Tracker and plan')
     return callout('info', '%s of their %s %s theirs in the tracker. The plan picked them for the other %s that nobody is assigned to: that is a suggestion of who could take them, not an order.' % (num(theirs), _count(len(keys), 'task'), 'is' if theirs == 1 else 'are', num(picked)), 'Tracker and plan')
+
+def _tab_hours(ctx, pid, base):
+    from .web_flow import person_lanes
+    return person_lanes(ctx, pid, base, 'hours')
 
 def person_page(ctx):
     pid = ctx.params['id']
@@ -1351,11 +1452,11 @@ def person_page(ctx):
     figs = stats(figs)
     tab = ctx.query.get('tab')
     tab = 'map' if tab == 'paths' else tab if tab in dict(TABS) else 'now'
-    items = [(t, w, href(base, tab=t)) for t, w in TABS]
+    items = [(t, w, href(base, tab=t, zoom='hours' if t == 'hours' else None)) for t, w in TABS]
     if joker:
         items.append(('reviews', 'Their review queue', href_reviewer(pid)))
     bar = tabs(items, tab, label='Their views')
-    body = {'now': _tab_now, 'next': _tab_next, 'waiting': _tab_waiting, 'map': _tab_map, 'calendar': _tab_calendar, 'pace': _tab_pace}[tab](ctx, pid)
+    body = {'now': _tab_now, 'next': _tab_next, 'waiting': _tab_waiting, 'hours': lambda c, p: _tab_hours(c, p, base), 'map': _tab_map, 'calendar': _tab_calendar, 'pace': _tab_pace}[tab](ctx, pid)
     head = '<p class="pp-say">%s</p>' % esc(_headline(ctx, pid))
     return Page(pid, figs + pace_line(ctx, pid) + head + _tracker_note(ctx, pid) + bar + body, subtitle='%s; %s and %s the plan gives them.' % (joker_words(people, pid).capitalize(), _count(len(revs), 'review'), _count(f['held'], 'open task')) if joker else '%s the plan gives them.' % _count(f['held'], 'open task'), active='people', crumbs=crumbs([('People', href('/people')), (pid, None)]))
 ROUTES = [('/people', people_page), ('/people/<id>', person_page)]

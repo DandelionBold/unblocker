@@ -14,7 +14,7 @@ from datetime import date
 from .report import esc
 from .shapes import natural_key
 from .web_people import full_bar, full_how, fullness, is_joker, joker_words, pace_line, review_part
-from .web_core import Page, card, copy_button, crumbs, date_of, empty, href, href_person, href_reviewer, href_task, tabs, jira_search, keys_text, link_person, link_task, meter, month_calendar, num, pager, square, stat, stats, table, week_groups
+from .web_core import Page, card, copy_button, crumbs, date_of, empty, href, href_person, href_reviewer, href_task, tabs, jira_search, keys_text, link_person, link_task, meter, month_calendar, num, order_line, pager, square, stat, stats, table, week_groups
 PER_PAGE = 30
 MAP_LIMIT = 60
 WEEKS_SHOWN = 12
@@ -137,7 +137,7 @@ def reviewers_page(ctx):
         cells.append([link_reviewer(rid), num(len(rows)), esc(day_text(plan, rows[0]['start']) or '') or num(None) if rows else num(None), esc(day_text(plan, rows[-1]['end']) or '') or num(None) if rows else num(None), '<div class="rvw-bar">%s</div>' % full_bar(f) if f is not None else num(None)])
     tbl = table('One row a reviewer', ['Reviewer', 'Reviews', 'First review', 'Last review done', 'How full their time is'], cells, num=(1,), hide_caption=True)
     how = '<p class="pp-note pp-pad">%s <a href="%s#full">Everyone, on People</a></p>' % (esc(full_how(plan)), href('/people'))
-    body = ['<p class="rvw-lead">%s</p>' % lead, top, card('The reviewers', how + tbl, flush=True)]
+    body = ['<p class="rvw-lead">%s</p>' % lead, order_line(plan), top, card('The reviewers', how + tbl, flush=True)]
     return Page(title, ''.join(body), subtitle=sub, active='reviewers')
 
 def _invitation():
@@ -155,6 +155,8 @@ def reviewer_page(ctx):
         body = empty('The plan gives %s no reviews' % rid, 'The other reviewers take every review in this plan. With fewer reviewers, or more tasks reaching review at once, some would come here.', '<a class="btn" href="%s">All reviewers</a>' % href('/reviewers'))
         return Page(rid, body, subtitle='Reviewer', active='reviewers', crumbs=crumb)
     load = _load(reviewers_of(plan)[rid])
+    places = reviewers_of(plan)[rid].get('places')
+    full_of = 'of %d sessions at once: their working time counted %d times' % (places, places) if isinstance(places, int) and places > 1 else 'of their working time'
     last = day_text(plan, rows[-1]['end'])
     frees = sum((len(r['frees']) for r in rows))
     held = held_reviews(plan, rows)
@@ -162,11 +164,11 @@ def reviewer_page(ctx):
         freed = stat('Reviews let in', lets_in(ctx, rid), 'reviews that wait for one of their merges')
     else:
         freed = stat('Tasks freed', frees, 'can start the moment a review merges')
-    top = stats([stat('Reviews queued', len(rows), 'in the order the plan gives them'), stat('First review', day_text(plan, rows[0]['start']), _time_of(rows[0]['start_text'])), stat('Last review done', last, _time_of(rows[-1]['end_text'])), stat('Time full', '%s%%' % load if load is not None else None, 'of their working time'), freed])
+    top = stats([stat('Reviews queued', len(rows), 'in the order the plan gives them'), stat('First review', day_text(plan, rows[0]['start']), _time_of(rows[0]['start_text'])), stat('Last review done', last, _time_of(rows[-1]['end_text'])), stat('Time full', '%s%%' % load if load is not None else None, full_of), freed])
     lead = "They have %s %s queued; at the plan's pace the last is done %s." % (num(len(rows)), 'review' if len(rows) == 1 else 'reviews', esc(last or ''))
     tab = ctx.query.get('tab')
     tab = tab if tab in dict(TABS) else 'now'
-    items = [(t, w if t != 'held' else '%s (%s)' % (w, num(len(held))), href(path, tab=t)) for t, w in TABS]
+    items = [(t, w if t != 'held' else '%s (%s)' % (w, num(len(held))), href(path, tab=t, zoom='hours' if t == 'hours' else None)) for t, w in TABS]
     joker = is_joker(ctx.people, rid) and rid in ctx.people.devs
     if joker:
         items.append(('writing', 'Their writing', href_person(rid)))
@@ -178,6 +180,9 @@ def reviewer_page(ctx):
         inner = _review_map(ctx, rid, rows, selected) + _review_path(ctx, rid, rows, path)
     elif tab == 'held':
         inner = _tab_held(ctx, rid, held)
+    elif tab == 'hours':
+        from .web_flow import person_lanes
+        inner = person_lanes(ctx, rid, path, 'hours')
     elif tab == 'calendar':
         inner = _calendar(ctx, rid, rows, path, selected)
     else:
@@ -185,7 +190,7 @@ def reviewer_page(ctx):
     body = [top, pace_line(ctx, rid), '<p class="rvw-lead">%s</p>' % lead, bar, inner]
     sub = 'Reviewer, and %s' % joker_words(ctx.people, rid) if joker else 'Reviewer: what they review today, next, and why some wait'
     return Page(rid, ''.join(body), subtitle=sub, active='reviewers', crumbs=crumb)
-TABS = [('now', 'Now'), ('queue', 'Queue'), ('held', 'Held'), ('calendar', 'Calendar'), ('pace', 'Pace')]
+TABS = [('now', 'Now'), ('queue', 'Queue'), ('held', 'Held'), ('hours', 'Hour by hour'), ('calendar', 'Calendar'), ('pace', 'Pace')]
 NOW_SHOWN = 40
 
 def _tab_now(ctx, rid, rows, path):

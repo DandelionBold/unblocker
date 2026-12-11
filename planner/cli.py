@@ -19,8 +19,8 @@ import sys
 from . import version_text
 from .backtest_core import backtest, backtest_markdown
 from .brief import render_brief
-from .importers import from_history, from_jira_csv, history_parameters, status_mapping
-from .plan import VERSION as PLAN_VERSION, load_input, make_plan, plan_json
+from .importers import Unreadable, from_history, from_jira_csv, history_parameters, status_mapping
+from .plan import VERSION as PLAN_VERSION, load_input, make_plan, plan_json, too_long_text
 from .report import render
 from .shapes import has_errors, natural_key
 from .split_core import apply_splits, decide_splits
@@ -140,8 +140,13 @@ def _changes(values):
 def _whole(x):
     return int(x) if isinstance(x, float) and x == int(x) else x
 
+def _writers_review(value):
+    if value == 'together':
+        return value
+    return True if value else None
+
 def _overrides(args):
-    out = {'developers': _developers(getattr(args, 'developers', None)), 'seed': getattr(args, 'seed', None), 'start': getattr(args, 'start', None), 'reviewers': getattr(args, 'reviewers', None), 'review_order': getattr(args, 'review_order', None), 'review_wait_limit_days': getattr(args, 'review_wait_days', None), 'start_when': getattr(args, 'start_when', None), 'hand_out': getattr(args, 'hand_out', None), 'review_target_per_week': _whole(getattr(args, 'review_target_per_week', None)), 'writers_review': True if getattr(args, 'writers_review', False) else None, 'writers_review_pace': _whole(getattr(args, 'writers_review_pace', None))}
+    out = {'developers': _developers(getattr(args, 'developers', None)), 'seed': getattr(args, 'seed', None), 'start': getattr(args, 'start', None), 'reviewers': getattr(args, 'reviewers', None), 'review_order': getattr(args, 'review_order', None), 'review_wait_limit_days': getattr(args, 'review_wait_days', None), 'start_when': getattr(args, 'start_when', None), 'hand_out': getattr(args, 'hand_out', None), 'review_target_per_week': _whole(getattr(args, 'review_target_per_week', None)), 'writers_review': _writers_review(getattr(args, 'writers_review', None)), 'writers_review_pace': _whole(getattr(args, 'writers_review_pace', None)), 'review_own': getattr(args, 'review_own', None), 'order_search': getattr(args, 'order_search', None), 'search_tries': getattr(args, 'search_tries', None)}
     where = getattr(args, 'pace_history', None)
     if where:
         history = read_json(where)
@@ -274,7 +279,11 @@ def cmd_import_jira(args, out):
         raise Trouble('--reviewers takes a number of people, 1 or more; leave it out for no reviewer.')
     if args.review_hours is not None and args.review_hours < 0:
         raise Trouble('--review-hours takes hours, 0 or more.')
-    tasks, notes, people = from_jira_csv(rows, link=args.link, hours_per_point=args.hours_per_point, keep_epics=args.keep_epics, statuses=statuses, area=args.area)
+    try:
+        tasks, notes, people = from_jira_csv(rows, link=args.link, hours_per_point=args.hours_per_point, keep_epics=args.keep_epics, statuses=statuses, area=args.area)
+    except Unreadable as e:
+        out.write('Error: %s\n' % e)
+        return BAD_INPUT
     _say(notes, out)
     body = {'tasks': tasks}
     params = {}
@@ -330,10 +339,14 @@ def parser():
     def review_args(q):
         q.add_argument('--review-order', dest='review_order', choices=('first_come', 'frees_most'), help='which waiting review a free reviewer takes: first_come (the default) or frees_most, the one whose merge lets the most waiting tasks start')
         q.add_argument('--review-wait-days', dest='review_wait_days', type=int, metavar='N', help='with frees_most: every N working days a review waits counts like freeing one more task; smaller means older reviews go sooner (default 20)')
-        q.add_argument('--hand-out', dest='hand_out', choices=('free', 'earliest', 'areas'), help='who takes a task nobody is named for: whoever is free first, whoever would finish it earliest (the default with a velocity), or an owner of its area')
+        q.add_argument('--hand-out', dest='hand_out', choices=('free', 'earliest', 'areas', 'longest'), help='who takes a task nobody is named for: whoever is free first, whoever would finish it earliest (the default with a velocity), an owner of its area, or (longest) the free writer who has gone longest without work of either kind')
+        q.add_argument('--order', dest='order_search', choices=('rules', 'search'), help='the order of the work: rules (the default, the order the order rules give) or search (try a fixed number of orders with the real scheduler and plan the one that ends earliest, beside the day no order can beat)')
+        q.add_argument('--search-tries', dest='search_tries', type=int, metavar='N', help='with --order search: how many orders to try (default: from the size of the board, at most 1,000); the same number always gives the same plan')
         q.add_argument('--start-when', dest='start_when', choices=('merged', 'written'), help='when a task may start: when everything before it is merged (the default) or written, that is handed to review; its review still waits for those merges')
         q.add_argument('--review-target', dest='review_target_per_week', type=float, metavar='N', help='the reviews each person who reviews is asked to pass a week; the pages and the summary show it, the plan itself does not change')
         q.add_argument('--writers-review', dest='writers_review', action='store_true', help='every writer also reviews, but only when they have nothing to write; never a task they wrote')
+        q.add_argument('--writers-review-together', dest='writers_review', action='store_const', const='together', help="every writer also reviews the others' work in turn with their own writing (a review takes one of their sessions); works with no reviewer named")
+        q.add_argument('--review-own', dest='review_own', choices=('when_needed', 'never'), help='may a person who writes and reviews review a task they wrote: when_needed (the default: only when nobody else who reviews all along may) or never')
         q.add_argument('--writers-review-pace', dest='writers_review_pace', type=float, metavar='N', help='with --writers-review: the reviews each such writer passes a working day (default: the mean pace of the people who review)')
 
     def task_args(q):
@@ -417,6 +430,9 @@ def main(argv=None, out=None):
     except Trouble as e:
         out.write('Error: %s\n' % e)
         return BAD_CALL
+    except OverflowError as e:
+        out.write('Error: %s\n' % too_long_text(e))
+        return BAD_INPUT
     except (OSError, ValueError) as e:
         out.write('Error: %s\n' % e)
         return BAD_CALL

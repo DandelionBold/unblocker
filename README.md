@@ -63,21 +63,25 @@ with a measured pace history. Nothing in it is real.
 | `--team FILE` | the team as a small JSON file: who writes, who reviews, each person's pace, and the settings below (see **The team and its pace**) |
 | `--pace-history FILE` | what each person finished, by day or by week, so the pace is measured instead of typed |
 | `--start-when RULE` | when a task may start: `merged` (the code before it is merged; the default) or `written` (the code before it is written and handed to review) |
-| `--hand-out RULE` | who takes a task nobody is named for: `free` (whoever is free first), `earliest` (whoever would finish it earliest) or `areas` (an owner of its area) |
+| `--hand-out RULE` | who takes a task nobody is named for: `free` (whoever is free first), `earliest` (whoever would finish it earliest), `areas` (an owner of its area) or `longest` (the free writer who has gone longest without work, writing or reviewing) |
 | `--area COLUMN` | what an area is in the export: `parent`, `component` or `label` |
 | `--writers-review` | people who only write also review, but only when they have no task they can start |
+| `--writers-review-together` | people who only write also review each other's work, in turn with their own writing; with nobody named to review, the writers are the reviewers |
+| `--review-own RULE` | may a person who writes and reviews review a task they wrote: `when_needed` (the default: only when nobody else who reviews all along may) or `never` |
+| `--order search` | try a fixed number of orders of the work with the same planner and plan the one that ends earliest, beside the day no order can end before. The same input gives the same plan on every machine. Each order is planned in full: on the heavy example it tries 11 and can take about a minute. `--search-tries N` sets how many orders (default: from the size of the board, at most 1,000) |
 | `--target N`, `--review-target N` | what each writer is asked to finish, and each reviewer to pass, in a week. Drawn on the pages; they change nothing in the plan |
 | `--records FOLDER` | where the weekly record for **Was it right?** is kept (default: `plan-history` beside the input) |
-| `--in-hand N` | how many tasks one person holds at once. Under `merged` a task stays in their hands until it is merged, so with 1 nobody starts anything new while their code waits for review. It is a limit, not a multiplier: to plan for more work in a day, raise the pace |
+| `--in-hand N` | how many unfinished tasks one person may keep open. Under `merged` a task stays in their hands until it is merged, so with 1 nobody starts anything new while their code waits for review. It is a limit, not a multiplier: to plan for more work in a day, raise the pace |
 | `--review-order ORDER` | which review a free reviewer takes: `frees_most` (the default here: the one that lets the most waiting work begin) or `first_come` |
 | `--review-wait-days N` | with `frees_most`: every N working days a review has waited counts like freeing one more task, so an old review cannot be passed over for ever (default 20) |
 | `--forecast` | also run the forecast, for the 50, 80 and 95% dates (slower; it can also be run from the Forecast page) |
 | `--share` | let others on your network open it (see below) |
 | `--port N` | serve on another port (default 8737) |
 
-The team, each person's pace, days nobody works, a person's days away, the rules above and how each
-status is read can also be changed on the Settings page; saving plans again. Re-read picks up a
-new export of the same file.
+The team, each person's pace and sessions at once, days nobody works, a person's days away, the
+rules above and how each status is read can also be changed on the Settings page; saving plans
+again. A change there is kept while the app runs, not written to your team file, so a restart plans
+from your files as they are. Re-read picks up a new export of the same file.
 
 ### The pages
 
@@ -126,6 +130,11 @@ and pass it with `--team`:
 - `velocity` is what a person finishes in one working day: tasks written, or reviews passed.
 - A person in both lists writes and reviews; `"first": "review"` (the default) or `"write"` on
   their reviewers entry says which they do first.
+- `parallel` is a person's sessions at once, a whole number from 1 to 20, counted against the week
+  their pace was measured: 1 is as measured and changes nothing. A measured pace already holds
+  whatever they ran side by side, so above 1 is a what-if you choose, like forcing a pace: 3 plans
+  three times their pace, the pages say "forced", and their busy share is out of 3 sessions. A
+  developer who reviews by `--writers-review` gives `review_parallel` for their reviewing.
 - Leave `velocity` out and give a **pace history** instead, and the pace is measured: the count of
   each person's last full week over its working days. One move a line:
 

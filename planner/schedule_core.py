@@ -21,6 +21,13 @@ from .shapes import natural_key
 from .text_core import date_text
 _BUILT, _REVIEWED, _MERGED, _READY, _BACK = range(5)
 _FIX, _NEXT, _STARTED = range(3)
+DAYS_MOST = 100000
+
+class TooLong(OverflowError):
+
+    def __init__(self, days):
+        OverflowError.__init__(self, 'the plan runs %d project days, more than %d' % (days, DAYS_MOST))
+        self.days = days
 
 class _Run:
 
@@ -40,6 +47,7 @@ class _Run:
         if hand is None:
             hand = 'earliest' if any((d.get('velocity') is not None for d in graph['developers'])) else 'free'
         self.earliest = hand != 'free'
+        self.longest = hand == 'longest'
         self.owners = {}
         if hand == 'areas':
             self.owners = {a: set(row['owners']) for a, row in (graph.get('areas') or {}).items() if row['owners']}
@@ -51,14 +59,14 @@ class _Run:
         off = self.draws.get('off') or {}
         self.devs = {}
         for d in graph['developers']:
-            self.devs[d['id']] = {'person': d, 'cal': make_person_calendar(self.axis, d, off.get(d['id'], ())), 'busy': None, 'owned': [], 'open_tasks': set(), 'pieces': [], 'last_free': None, 'wake': None, 'carry': None if d.get('velocity') is None else 0}
+            self.devs[d['id']] = {'person': d, 'cal': make_person_calendar(self.axis, d, off.get(d['id'], ())), 'running': [], 'slots': d.get('parallel') or 1, 'done': None, 'owned': [], 'open_tasks': set(), 'pieces': [], 'last_free': None, 'wake': None, 'carry': None if d.get('velocity') is None else 0}
         self.dev_ids = sorted(self.devs, key=natural_key)
         self.place = {v: i for i, v in enumerate(self.dev_ids)}
         self.reviewers = None
         if graph['reviewers'] is not None:
             self.reviewers = {}
             for r in graph['reviewers']:
-                self.reviewers[r['id']] = {'person': r, 'cal': make_person_calendar(self.axis, r), 'busy': False, 'reviews': [], 'wake': None}
+                self.reviewers[r['id']] = {'person': r, 'cal': make_person_calendar(self.axis, r), 'running': 0, 'slots': r.get('parallel') or 1, 'done': None, 'reviews': [], 'wake': None}
             self.rev_ids = sorted(self.reviewers, key=natural_key)
             self.rev_place = {r: i for i, r in enumerate(self.rev_ids)}
         self.jokers = set(self.devs) & set(self.reviewers or ())
@@ -67,6 +75,16 @@ class _Run:
             self.reviewers[j]['cal'] = self.devs[j]['cal']
             if self.reviewers[j]['person'].get('first') == 'write':
                 self.write_first.add(j)
+        self.cap = {j: max(self.devs[j]['slots'], self.reviewers[j]['slots']) for j in self.jokers}
+        self.gate = {v: max(dev['person']['in_hand'], dev['slots']) for v, dev in self.devs.items()}
+        self.multi = any((dev['slots'] > 1 for dev in self.devs.values())) or any((c > 1 for c in self.cap.values()))
+        self.begun = 0
+        self.beside = {j for j in self.jokers if self.reviewers[j]['person'].get('beside')}
+        self.last_did = {}
+        self.one_each = False
+        self.own_never = params.get('review_own', 'when_needed') == 'never'
+        self.by_setting = {r: 1 if self.reviewers[r]['person'].get('from_setting') else 0 for r in self.reviewers or ()}
+        self.worked = {}
         self._own_ok = {}
         self.first_minute = bool(self.jokers) or new_settings(graph, params)
         self._pm = {}
@@ -324,7 +342,8 @@ class _Run:
         if kind == _BUILT:
             dev_id, piece = payload
             dev = self.devs[dev_id]
-            dev['busy'] = None
+            dev['running'] = [x for x in dev['running'] if x is not piece]
+            dev['done'] = piece
             pid = piece['part']
             s = self.S[pid]
             if s['handover'] is None:
@@ -336,7 +355,9 @@ class _Run:
             s = self.S[pid]
             s['review_end'] = t
             if review['reviewer'] is not None:
-                self.reviewers[review['reviewer']]['busy'] = False
+                rev = self.reviewers[review['reviewer']]
+                rev['running'] -= 1
+                rev['done'] = review
             returned = self.draws.get('returned')
             if returned is not None and s['returns'] < self.max_returns and returned(pid, review['round']):
                 review['returned'] = True
@@ -414,23 +435,41 @@ class _Run:
             return len(dev['open_tasks'])
         tasks = {it[2] for it in dev['owned']}
         tasks = {self.parts[pid]['task'] for pid in tasks}
-        if dev['busy'] is not None and dev['pieces']:
-            tasks.add(dev['pieces'][-1]['task'])
+        for piece in dev['running']:
+            tasks.add(piece['task'])
         return len(tasks)
 
     def _dev_idle(self, v):
-        return self.devs[v]['busy'] is None and (not (v in self.jokers and self.reviewers[v]['busy']))
+        dev = self.devs[v]
+        n = len(dev['running'])
+        if n >= dev['slots']:
+            return False
+        return v not in self.jokers or n + self.reviewers[v]['running'] < self.cap[v]
 
     def _rev_idle(self, r):
-        return not self.reviewers[r]['busy'] and (not (r in self.jokers and self.devs[r]['busy'] is not None))
+        rev = self.reviewers[r]
+        if rev['running'] >= rev['slots']:
+            return False
+        return r not in self.jokers or rev['running'] + len(self.devs[r]['running']) < self.cap[r]
 
     def _may_review(self, r, pid, track):
         if r not in self.jokers or self.S[pid]['owner'] != r:
             return True
+        if self.own_never:
+            return False
         key = (r, track)
         if key not in self._own_ok:
-            self._own_ok[key] = not any((o != r and (not self.reviewers[o]['person'].get('from_setting')) and may_take(self.reviewers[o]['person'], track) for o in self.rev_ids))
+            self._own_ok[key] = not any((o != r and (not self._idle_only(o)) and may_take(self.reviewers[o]['person'], track) for o in self.rev_ids))
         return self._own_ok[key]
+
+    def _idle_only(self, r):
+        person = self.reviewers[r]['person']
+        return bool(person.get('from_setting')) and (not person.get('beside'))
+
+    def _kept_from_writer(self, entry, t):
+        review = self.S[entry[3]]['rounds'][entry[4] - 1]
+        if 'writer_free' not in review:
+            review['writer_free'] = t
 
     def _wake(self, who, person, t, kind):
         at = next_available(person['cal'], t)
@@ -440,22 +479,46 @@ class _Run:
 
     def assign(self, t):
         if self.reviewers is not None and self.queue:
-            self._reviews(t, self.write_first)
+            skip = self.write_first
+            if self.beside:
+                skip = self.write_first - self.beside | {j for j in self.beside if self.last_did.get(j) == 'review'}
+                self.one_each = True
+            self._reviews(t, skip)
+            self.one_each = False
+        self._writes(t)
+        if self.multi:
+            n = -1
+            while n != self.begun:
+                n = self.begun
+                self._writes(t)
+        if self.write_first and self.queue and any((self._rev_idle(j) for j in self.write_first)):
+            self._reviews(t, ())
+
+    def _writes(self, t):
         for v in self.dev_ids:
             dev = self.devs[v]
-            if dev['owned'] and self._dev_idle(v):
-                if self._free(dev, t):
-                    _, _, pid, kind = dev['owned'].pop(0)
-                    self._begin(v, pid, kind, t)
-                else:
+            while dev['owned'] and self._dev_idle(v):
+                if not self._free(dev, t):
                     self._wake(v, dev, t, 'dev')
+                    break
+                _, _, pid, kind = dev['owned'].pop(0)
+                self._begin(v, pid, kind, t)
         if any(self.pool.values()):
-            if self.earliest:
+            if self.longest:
+                self._new_tasks_longest(t)
+            elif self.earliest:
                 self._new_tasks_earliest(t)
             else:
                 self._new_tasks(t)
-        if self.write_first and self.queue and any((self._rev_idle(j) for j in self.write_first)):
-            self._reviews(t, ())
+
+    def _fit_to_review(self, entry, track, free, t):
+        fit = [r for r in free if may_take(self.reviewers[r]['person'], track)]
+        if self.jokers:
+            mine = fit
+            fit = [r for r in fit if self._may_review(r, entry[3], track)]
+            if self.own_never and mine and (not fit):
+                self._kept_from_writer(entry, t)
+        return fit
 
     def _reviews(self, t, skip):
         free = [r for r in self.rev_ids if r not in skip and self._rev_idle(r) and self._free(self.reviewers[r], t)]
@@ -468,9 +531,7 @@ class _Run:
                     if not free:
                         break
                     track = self.info[self.parts[entry[3]]['task']]['track']
-                    fit = [r for r in free if may_take(self.reviewers[r]['person'], track)]
-                    if self.jokers:
-                        fit = [r for r in fit if self._may_review(r, entry[3], track)]
+                    fit = self._fit_to_review(entry, track, free, t)
                     if not fit:
                         continue
                     self._give(entry, fit, free, t)
@@ -498,7 +559,10 @@ class _Run:
                 if fit is None:
                     fit = fits[track] = [r for r in free if may_take(self.reviewers[r]['person'], track)]
                 if self.jokers:
+                    mine = fit
                     fit = [r for r in fit if self._may_review(r, entry[3], track)]
+                    if self.own_never and mine and (not fit):
+                        self._kept_from_writer(entry, t)
                 if not fit:
                     continue
                 st = self.stats[self.parts[entry[3]]['task']]
@@ -528,22 +592,27 @@ class _Run:
             if own is not None and r in self.review_pace:
                 own = max(1, round_half_up(own / self.review_pace[r]))
             return review['minutes'] if own is None else own
-        best = min(fit, key=lambda r: (advance(self.reviewers[r]['cal'], t, length(r)), self.rev_place[r]))
+        best = min(fit, key=lambda r: (self.by_setting[r], advance(self.reviewers[r]['cal'], t, length(r)), self.rev_place[r]))
         m = review['minutes'] = length(best)
-        free.remove(best)
         rev = self.reviewers[best]
-        rev['busy'] = True
+        last = rev['reviews'][-1] if rev['slots'] == 1 and rev['reviews'] else rev['done']
+        rev['running'] += 1
+        if best in self.beside:
+            self.last_did[best] = 'review'
+        if not self._rev_idle(best) or (self.one_each and best in self.beside):
+            free.remove(best)
         if 'released' in review:
-            if t == next_available(rev['cal'], review['released']) or not rev['reviews']:
+            if t == next_available(rev['cal'], review['released']) or last is None:
                 review['cause'] = review['release_cause']
             else:
-                review['cause'] = rev['reviews'][-1]['id']
-        elif t == next_available(rev['cal'], queued) or not rev['reviews']:
+                review['cause'] = last['id']
+        elif t == next_available(rev['cal'], queued) or last is None:
             review['cause'] = review['handover_cause']
         else:
-            review['cause'] = rev['reviews'][-1]['id']
+            review['cause'] = last['id']
         review['reviewer'], review['start'] = (best, t)
         review['end'] = advance(rev['cal'], t, m)
+        self.worked[best] = max(self.worked.get(best, review['end']), review['end'])
         rev['reviews'].append(review)
         if self.S[pid]['review_start'] is None:
             self.S[pid]['review_start'] = t
@@ -566,7 +635,7 @@ class _Run:
             dev = self.devs[v]
             if dev['owned'] or not self._dev_idle(v):
                 continue
-            if self._hands(v) >= dev['person']['in_hand']:
+            if self._hands(v) >= self.gate[v]:
                 continue
             if self._free(dev, t):
                 candidates.append(v)
@@ -594,6 +663,43 @@ class _Run:
             self._begin(best, pid, kind, t)
         self._taken_from_pool(taken, t)
 
+    def _waited(self, v):
+        dev = self.devs[v]
+        return (self.worked.get(v, self.t0 - 1), len({p['task'] for p in dev['pieces']}), self.place[v])
+
+    def _new_tasks_longest(self, t):
+        candidates = []
+        for v in self.dev_ids:
+            dev = self.devs[v]
+            if dev['owned'] or not self._dev_idle(v):
+                continue
+            if self._hands(v) >= self.gate[v]:
+                continue
+            if self._free(dev, t):
+                candidates.append(v)
+            else:
+                self._wake(v, dev, t, 'dev')
+        if not candidates:
+            return
+        taken = []
+        for item in heapq.merge(*[lst for lst in self.pool.values() if lst]):
+            if not candidates:
+                break
+            _, _, pid, kind = item
+            task = self.parts[pid]['task']
+            if self.owner[task] is not None:
+                continue
+            fit = [v for v in candidates if self._fits(self.devs[v], task)]
+            if not fit:
+                continue
+            best = min(fit, key=self._waited)
+            candidates.remove(best)
+            taken.append(item)
+            self.owner[task] = best
+            self.devs[best]['open_tasks'].add(task)
+            self._begin(best, pid, kind, t)
+        self._taken_from_pool(taken, t)
+
     def _taken_from_pool(self, taken, t):
         for item in taken:
             task = self.parts[item[2]]['task']
@@ -609,7 +715,7 @@ class _Run:
     def _leaves_hands(self, dev):
         if not self.written or not dev['pieces']:
             return False
-        piece = dev['pieces'][-1]
+        piece = min(dev['running'], key=lambda p: (p['end'], p['id'])) if dev['running'] else dev['pieces'][-1]
         return self.S[piece['part']]['handover'] is not None or self.unwritten[piece['task']] == 1 or self.after_merge
 
     def _new_tasks_earliest(self, t):
@@ -617,19 +723,22 @@ class _Run:
         later = {}
         for v in self.dev_ids:
             dev = self.devs[v]
-            if dev['owned'] or (v in self.jokers and self.reviewers[v]['busy']):
+            if dev['owned']:
+                continue
+            room = self._dev_idle(v)
+            if not room and len(dev['running']) < dev['slots']:
                 continue
             hands = self._hands(v)
-            if dev['busy'] is None:
-                if hands >= dev['person']['in_hand']:
+            if room:
+                if hands >= self.gate[v]:
                     continue
                 if self._free(dev, t):
                     free.append(v)
                 else:
                     self._wake(v, dev, t, 'dev')
                     later[v] = next_available(dev['cal'], t)
-            elif hands - (1 if self._leaves_hands(dev) else 0) < dev['person']['in_hand']:
-                later[v] = dev['busy']
+            elif hands - (1 if self._leaves_hands(dev) else 0) < self.gate[v]:
+                later[v] = min((p['end'] for p in dev['running']))
         if not free:
             return
         taken = []
@@ -747,13 +856,18 @@ class _Run:
         s['owner'] = v
         piece = {'id': piece_id, 'kind': kind, 'part': pid, 'task': self.parts[pid]['task'], 'developer': v, 'start': t, 'end': end, 'work': w, 'minutes': minutes, 'cause': cause}
         dev['pieces'].append(piece)
-        dev['busy'] = end
+        dev['running'].append(piece)
+        if v in self.beside:
+            self.last_did[v] = 'write'
+        self.worked[v] = max(self.worked.get(v, end), end)
+        self.begun += 1
         self.push(end, _BUILT, (v, piece), self.rank[pid])
 
     def _build_cause(self, dev, s, t):
         if t == next_available(dev['cal'], s['ready']):
             return s['ready_cause']
-        last_piece = (dev['pieces'][-1]['end'], dev['pieces'][-1]['id']) if dev['pieces'] else None
+        last = dev['pieces'][-1] if dev['slots'] == 1 and dev['pieces'] else dev['done']
+        last_piece = (last['end'], last['id']) if last is not None else None
         options = [x for x in (dev['last_free'], last_piece) if x is not None and x[0] <= t]
         if not options:
             return 'start'
@@ -797,6 +911,8 @@ def build_schedule(graph, ranked, params, draws=None):
     end = run.run()
     if run.parts:
         end = max((s['merged'] for s in run.S.values()))
+    if end // graph['axis'].minutes_per_day > DAYS_MOST:
+        raise TooLong(end // graph['axis'].minutes_per_day)
     plain = draws is None
     axis = graph['axis']
     info = graph['tasks']
@@ -836,7 +952,7 @@ def build_schedule(graph, ranked, params, draws=None):
 
 def new_settings(graph, params):
     people = list(graph['developers']) + list(graph['reviewers'] or ())
-    return params.get('start_when', 'merged') != 'merged' or params.get('target_per_week') is not None or params.get('pace_history') is not None or bool(params.get('writers_review')) or (params.get('hand_out') in ('earliest', 'areas')) or any((p.get('velocity') is not None for p in people))
+    return params.get('start_when', 'merged') != 'merged' or params.get('target_per_week') is not None or params.get('pace_history') is not None or bool(params.get('writers_review')) or (params.get('hand_out') in ('earliest', 'areas', 'longest')) or (params.get('review_own', 'when_needed') != 'when_needed') or any((p.get('velocity') is not None or (p.get('parallel') or 1) > 1 for p in people))
 
 def _day_text(axis, t, finish):
     D = axis.minutes_per_day
@@ -874,8 +990,11 @@ def _add_why(result, run, axis):
         out['merged'] = out['done']
         out['merged_text'] = _day_text(axis, out['done'], True)
         begun = [p for p in own if run.S[p]['start'] is not None]
+        kept = _kept_from_writer(run, own, axis)
         if not begun:
             out['why'] = {'could': None, 'began': None, 'held_by': None, 'before': None}
+            if kept is not None:
+                out['why']['review_by_another'] = kept
             continue
         p0 = min(begun, key=lambda p: (run.S[p]['start'], run.parts[p]['number']))
         s = run.S[p0]
@@ -892,9 +1011,22 @@ def _add_why(result, run, axis):
         else:
             held = 'writer'
         out['why'] = {'could': {'minute': could, 'text': _day_text(axis, could, False), 'event': event, 'task': task, 'by': by}, 'began': {'minute': began, 'text': _day_text(axis, began, False)}, 'held_by': held, 'before': before}
+        if kept is not None:
+            out['why']['review_by_another'] = kept
     end = result['end']['minute']
     result['all_written'] = {'minute': written_all, 'text': _day_text(axis, written_all, True)}
     result['all_merged'] = {'minute': end, 'text': _day_text(axis, end, True)}
+
+def _kept_from_writer(run, own, axis):
+    for pid in own:
+        for review in run.S[pid]['rounds']:
+            if 'writer_free' not in review or review['start'] is None:
+                continue
+            writer = run.S[pid]['owner']
+            free, start = (review['writer_free'], review['start'])
+            text = '%s was free to review it %s, but nobody reviews a task they wrote here (review_own "never"): it waited for %s, who reviewed it %s.' % (writer, _day_text(axis, free, False), review['reviewer'], _day_text(axis, start, False))
+            return {'writer': writer, 'free': {'minute': free, 'text': _day_text(axis, free, False)}, 'reviewed': {'minute': start, 'text': _day_text(axis, start, False)}, 'by': review['reviewer'], 'text': text}
+    return None
 
 def available_minutes(cal, a, b):
     if b <= a:
@@ -915,16 +1047,22 @@ def _percent(part, whole):
         return 0
     return round_half_up(Fraction(part * 100, whole))
 
+def places_of(run, who, seat):
+    if who in run.jokers:
+        return run.cap[who]
+    return (run.devs if seat == 'dev' else run.reviewers)[who]['slots']
+
 def _add_loads(result, run, end):
     t0 = run.t0
-    for v, out in result['developers'].items():
-        avail = available_minutes(run.devs[v]['cal'], t0, end)
-        out['available'] = avail
-        out['load'] = _percent(out['busy'], avail)
-    for r, out in result['reviewers'].items():
-        avail = available_minutes(run.reviewers[r]['cal'], t0, end)
-        out['available'] = avail
-        out['load'] = _percent(out['busy'], avail)
+    for seat, people in (('dev', result['developers']), ('rev', result['reviewers'])):
+        for who, out in people.items():
+            cal = (run.devs if seat == 'dev' else run.reviewers)[who]['cal']
+            n = places_of(run, who, seat)
+            avail = available_minutes(cal, t0, end) * n
+            out['available'] = avail
+            out['load'] = _percent(out['busy'], avail)
+            if n > 1:
+                out['places'] = n
 
 def _add_texts(result, axis):
     result['end']['text'] = finish_text(axis, result['end']['minute'])
@@ -933,17 +1071,19 @@ def _add_texts(result, axis):
             p[name + '_text'] = None if p[name] is None else start_text(axis, p[name])
         for name in ('handover', 'review_end', 'merged'):
             p[name + '_text'] = None if p[name] is None else finish_text(axis, p[name])
+        if p['review_start'] is not None and p['review_start'] == p['review_end']:
+            p['review_start_text'] = p['review_end_text']
     for t in result['tasks'].values():
         t['ready_text'] = None if t['ready'] is None else start_text(axis, t['ready'])
         t['start_text'] = None if t['start'] is None else start_text(axis, t['start'])
         t['done_text'] = finish_text(axis, t['done'])
     for dev in result['developers'].values():
         for piece in dev['pieces']:
-            piece['start_text'] = start_text(axis, piece['start'])
             piece['end_text'] = finish_text(axis, piece['end'])
+            piece['start_text'] = piece['end_text'] if piece['start'] == piece['end'] else start_text(axis, piece['start'])
     for review in result['reviews']:
-        review['start_text'] = start_text(axis, review['start'])
         review['end_text'] = finish_text(axis, review['end'])
+        review['start_text'] = review['end_text'] if review['start'] == review['end'] else start_text(axis, review['start'])
 NOTHING_TO_DO = {'with_reviewer': 'Nothing to build here: it is with the reviewer.', 'accepted': 'Nothing to build here: it is accepted and waiting for the merge.'}
 
 def next_up(schedule, order_entries):

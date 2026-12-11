@@ -16,14 +16,24 @@ from fractions import Fraction
 from .bottleneck_core import bottlenecks
 from .calendar_core import finish_text, make_axis, round_half_up
 from .graph_core import build_graph, count_paths, read_events, reduce_for_drawing
-from .schedule_core import _day_text as day_text, build_schedule, next_up
+from .schedule_core import DAYS_MOST, TooLong, _day_text as day_text, build_schedule, next_up
 from .score_core import explain_all
+from .search_core import search_order
 from .shapes import QUIET_DEFAULTS, has_errors, load_parameters, load_tasks, natural_key, problem
 from .simulate_core import add_runs, average_paces, next_run, pace_held, simulate
 from .split_core import apply_splits, decide_splits, shaping_of, split_summary
-from .text_core import clock_text, date_text, days_text, plural
-from .whatif_core import compare_rules, developer_curve, plain_plan, same_moment, team_sizes
+from .text_core import clock_text, date_text, days_text, hours_text, plural
+from .whatif_core import _curve_summary, compare_rules, developer_curve, plain_plan, same_moment, team_sizes
 VERSION = 1
+TOO_LONG_HOW = 'Look for an estimate that is far too large or a pace that is far too small.'
+
+def too_long_text(e, what='The plan'):
+    if isinstance(e, TooLong):
+        return '%s runs more than %s working days from its start, further than a plan can be drawn. %s' % (what, '{:,}'.format(DAYS_MOST), TOO_LONG_HOW)
+    return '%s runs past the year 9999, so no calendar can hold it. %s' % (what, TOO_LONG_HOW)
+
+def _refused(problems, code, text):
+    return {'version': VERSION, 'ok': False, 'problems': list(problems) + [problem('error', code, [], text)]}
 
 def _split_input(tasks_data, params_data):
     if isinstance(tasks_data, str):
@@ -143,12 +153,37 @@ def _schedule_out(schedule):
 def _printed(params, velocity=False):
     return {k: v for k, v in params.items() if k not in QUIET_DEFAULTS or v != QUIET_DEFAULTS[k] or (velocity and k == 'pace_spread')}
 
-def _team_table(tasks, params, base, forecast, extra, runs):
+def _searched_rows(tasks, params, graph, curve, order):
+    axis = graph['axis']
+    T = None if curve['floor'] is None else curve['floor']['minute']
+    for i, c in enumerate(curve['curves']):
+        team, _, _ = team_sizes(graph, params, c['track'])
+        before = None
+        for row in c['rows']:
+            if row['end'] is None:
+                before = None
+                continue
+            p = dict(params)
+            p['developers'] = team(row['n'])
+            p, _ = load_parameters(p)
+            g = build_graph(tasks, p)
+            end = build_schedule(g, order, p)['end']['minute']
+            row.update({'end': end, 'end_text': finish_text(axis, end), 'change_minutes': None, 'change_days': None, 'later': False})
+            if before is not None:
+                row['change_minutes'] = end - before
+                row['change_days'] = days_text(end - before, axis)
+                row['later'] = end > before
+            before = end
+        curve['curves'][i] = _curve_summary(c['track'], c['current'], c['n_max'], c['rows'], T, axis)
+
+def _team_table(tasks, params, base, forecast, extra, runs, order=None):
     curve = developer_curve(tasks, params, n_max=None if extra is None else _current(params) + extra)
     if not curve['curves']:
         return {'problems': curve['problems'], 'floor': None, 'curves': []}
     graph = base['graph']
     axis = graph['axis']
+    if order is not None:
+        _searched_rows(tasks, params, graph, curve, order)
     out = []
     for c in curve['curves']:
         team, _, current = team_sizes(graph, params, c['track'])
@@ -168,7 +203,10 @@ def _team_table(tasks, params, base, forecast, extra, runs):
                 p['developers'] = team(row['n'])
                 p, _ = load_parameters(p)
                 plan = plain_plan(tasks, p)
-                p80 = simulate(plan['graph'], plan['ranked'], p, runs=runs or forecast['runs'], plain=plan['schedule'])['end']['p80']['minute']
+                ranked, plain = (plan['ranked'], plan['schedule'])
+                if order is not None:
+                    ranked, plain = (order, build_schedule(plan['graph'], order, p))
+                p80 = simulate(plan['graph'], ranked, p, runs=runs or forecast['runs'], plain=plain)['end']['p80']['minute']
             row['p80'] = p80
             row['p80_text'] = finish_text(axis, p80)
             row['p80_change_from_now'] = days_text(p80 - cur_p80, axis)
@@ -197,6 +235,8 @@ def _people_count(graph):
                 row['speed'] = float(p['speed']) if role == 'developer' else 1
                 if p.get('review_minutes') is not None:
                     row['review_minutes'] = p['review_minutes']
+            if (p.get('parallel') or 1) > 1:
+                row['parallel'] = p['parallel']
             out.append(row)
         return out
     people = rows(graph['developers'], 'developer')
@@ -211,16 +251,37 @@ def _people_count(graph):
             mine['review_velocity'] = p.get('velocity')
             mine['review_minutes'] = p.get('review_minutes')
             mine['first'] = p.get('first') or 'review'
+            if row.get('parallel') is not None:
+                mine['review_parallel'] = row['parallel']
             if p.get('from_setting'):
                 mine['reviews_when_free'] = True
+                if p.get('beside'):
+                    mine['reviews_while_writing'] = True
     for row in people:
         pace = (graph.get('paces') or {}).get(row['id'])
         if pace:
             row['pace'] = pace
+        said = _at_once(row)
+        if said is not None:
+            row['at_once_forced'] = True
+            row['at_once_text'] = said
     out = {'developers': [d['id'] for d in graph['developers']], 'reviewers': None if graph['reviewers'] is None else [r['id'] for r in graph['reviewers']], 'people': people}
     if 'areas' in graph:
         out['areas'] = graph['areas']
     return out
+
+def _at_once(row):
+    write = row.get('parallel') if row['role'] in ('developer', 'joker') else None
+    review = row.get('review_parallel') if row['role'] == 'joker' else row.get('parallel') if row['role'] == 'reviewer' else None
+    said = []
+    for n, kind, unit in ((write, 'writes', 'writing'), (review, 'reviews', 'reviewing')):
+        if n is None or n <= 1:
+            continue
+        measured = ((row.get('pace') or {}).get(kind) or {}).get('measured') is not None
+        said.append('%d %s sessions at once against 1 %s, so the plan expects %d times that output' % (n, unit, 'in the week their pace was measured' if measured else 'for the pace given', n))
+    if not said:
+        return None
+    return '%s: %s. A what-if the team chose, like a forced pace.' % (row['id'], '; '.join(said))
 
 def _counts(tasks, graph):
     states = {}
@@ -257,13 +318,15 @@ def _summary_named(plan, axis):
     who = plural(len(team['developers']), 'writer')
     if team['reviewers'] is not None:
         free = sum((1 for p in team['people'] if p.get('reviews_when_free')))
-        who += ' and %s' % plural(len(team['reviewers']) - free, 'reviewer')
+        if len(team['reviewers']) > free or not free:
+            who += ' and %s' % plural(len(team['reviewers']) - free, 'reviewer')
         if free:
             if free == len(team['developers']):
                 said = 'the writer also reviews' if free == 1 else 'the writers also review'
             else:
                 said = '%s of the writers also %s' % (_num(free), 'reviews' if free == 1 else 'review')
-            who += ' (%s when they have nothing to write)' % said
+            together = any((p.get('reviews_while_writing') for p in team['people']))
+            who += ' (%s %s)' % (said, 'while they write' if together else 'when they have nothing to write')
     written, merged = (sched['all_written'], sched['all_merged'])
     lines = ['With %s, all code is written %s and all is merged %s.' % (who, written['text'], merged['text'])]
     fc = plan.get('forecast')
@@ -284,7 +347,9 @@ def _summary_named(plan, axis):
         if paces and all((v is not None for v in paces)):
             total = sum((Fraction(str(v)) for v in paces))
             rate = ' (the reviewers pass %s reviews a working day together' % _num(total)
-            if any((p.get('reviews_when_free') for p in team['people'])):
+            if any((p.get('reviews_while_writing') for p in team['people'])):
+                rate += ', more from the writers, who review while they write'
+            elif any((p.get('reviews_when_free') for p in team['people'])):
                 rate += ', more when the writers have nothing to write'
             rate += ')'
         lines.append('The review rate sets the day all is merged: reviews go on %s after the last code is written%s.' % (plural(gap // D, 'working day'), rate))
@@ -345,7 +410,13 @@ def _num(x):
 def line_check(decisions, params, line=None, tasks=None):
     return ([], {'name': None, 'given': False, 'checked': [], 'warnings': 0})
 
-def make_plan(tasks_data, params_data=None, fmt='json', overrides=None, runs=None, team_runs=None, extra_developers=3, rules_runs=0, previous=None, line=None, what_moved=False, add_to=None):
+def make_plan(tasks_data, params_data=None, fmt='json', overrides=None, runs=None, team_runs=None, extra_developers=3, rules_runs=0, previous=None, line=None, what_moved=False, add_to=None, search_found=None):
+    try:
+        return _make_plan(tasks_data, params_data, fmt=fmt, overrides=overrides, runs=runs, team_runs=team_runs, extra_developers=extra_developers, rules_runs=rules_runs, previous=previous, line=line, what_moved=what_moved, add_to=add_to, search_found=search_found)
+    except OverflowError as e:
+        return _refused([], 'E_TOO_LONG', too_long_text(e, 'A plan worked out beside this one'))
+
+def _make_plan(tasks_data, params_data=None, fmt='json', overrides=None, runs=None, team_runs=None, extra_developers=3, rules_runs=0, previous=None, line=None, what_moved=False, add_to=None, search_found=None):
     tasks, params, problems = load_input(tasks_data, params_data, fmt, overrides)
     if has_errors(problems):
         return {'version': VERSION, 'ok': False, 'problems': problems}
@@ -357,26 +428,47 @@ def make_plan(tasks_data, params_data=None, fmt='json', overrides=None, runs=Non
     problems = problems + said
     said, line_checked = line_check(decisions, params, line, tasks)
     problems = problems + said
-    base = plain_plan(tasks, params)
+    try:
+        base = plain_plan(tasks, params)
+    except OverflowError as e:
+        return _refused(problems, 'E_TOO_LONG', too_long_text(e))
+    except RuntimeError as e:
+        if not str(e).startswith('the plan cannot place task'):
+            raise
+        return _refused(problems, 'E_CANNOT_PLACE', 'With this team %s.' % e)
     if not base['ok']:
         return {'version': VERSION, 'ok': False, 'problems': problems + base['problems']}
-    graph, c, schedule, ranked = (base['graph'], base['cpm'], base['schedule'], base['ranked'])
+    graph, c = (base['graph'], base['cpm'])
+    searched = None
+    if params.get('order_search') == 'search':
+        rules_ranked = base['ranked']
+        base['ranked'], base['schedule'], searched = search_order(graph, rules_ranked, params, base['schedule'], search_found)
+    schedule, ranked = (base['schedule'], base['ranked'])
     axis = graph['axis']
     problems = problems + base['problems']
     order = explain_all(base['scores'], ranked)
+    if searched is not None and searched['moved']:
+        _searched_words(order, rules_ranked)
     forecast = None
     if runs != 0:
         first = next_run(add_to, schedule['end']['minute'], params['seed'])
-        forecast = simulate(graph, ranked, params, runs=runs, plain=schedule, what_moved=what_moved, first_run=first)
+        try:
+            forecast = simulate(graph, ranked, params, runs=runs, plain=schedule, what_moved=what_moved, first_run=first)
+        except OverflowError as e:
+            return _refused(problems, 'E_TOO_LONG', too_long_text(e, 'A run of the forecast'))
         if first:
             forecast = add_runs(axis, add_to, forecast)
         problems = problems + forecast['problems']
     plan = {'version': VERSION, 'ok': True, 'problems': problems, 'parameters': _printed(params, _velocity_team(graph)), 'tasks_in': tasks, 'team': _people_count(graph), 'counts': _counts(tasks, graph), 'graph': _graph_out(graph, ranked, c, schedule, problems), 'cpm': {k: c[k] for k in ('end', 'parts', 'tasks', 'blockers', 'critical_paths', 'critical_paths_count')}, 'order': order, 'schedule': _schedule_out(schedule), 'next_up': next_up(schedule, order), 'bottlenecks': bottlenecks(graph, c, schedule, params, tasks=tasks, scores=base['scores'], simulation=forecast), 'forecast': forecast, 'splits': split_summary(decisions, params), 'line': line_checked}
-    plan['team_table'] = None if _velocity_team(graph) else _team_table(tasks, params, base, forecast, extra_developers, 0 if runs == 0 else team_runs)
+    plan['team_table'] = None if _velocity_team(graph) else _team_table(tasks, params, base, forecast, extra_developers, 0 if runs == 0 else team_runs, order=ranked if searched is not None and searched['moved'] else None)
     plan['rules'] = compare_rules(tasks, params, runs=rules_runs) if rules_runs else None
+    _busy_said(plan, schedule)
     last = max(schedule['end']['minute'], c['end']['minute'])
     plan['axis'] = _axis_out(axis, params, last)
     plan['summary'] = _summary(plan, axis)
+    if searched is not None:
+        plan['order_search'] = searched
+        plan['summary'].append(searched['text'])
     if (params.get('target_per_week') is not None or params.get('review_target_per_week') is not None) and 'all_merged' in plan['schedule']:
         plan['target'] = target_line(plan, axis)
     plan['drift'] = drift(previous, plan) if previous else None
@@ -395,6 +487,24 @@ def make_plan(tasks_data, params_data=None, fmt='json', overrides=None, runs=Non
             if growth['text']:
                 plan['summary'].append(growth['text'])
     return _clean(plan)
+
+def _searched_words(order, rules):
+    was = {k: i + 1 for i, k in enumerate(rules)}
+    for row in order:
+        said = " in the searched order (the order rules put it number %d), with the rules' reasons: " % was[row['key']]
+        row['text'] = row['text'].replace(' because: ', said, 1)
+        row['team_text'] = row['team_text'].replace(' because: ', said, 1)
+        other = row['ahead_of']
+        if other is not None and was[other] < was[row['key']]:
+            row['ahead_of_next'] = 'Ahead of %s in the order the search found (the order rules put %s first).' % (other, other)
+
+def _busy_said(plan, schedule):
+    for name, work in (('developers', 'work'), ('reviewers', 'reviews')):
+        for row in ((plan.get('bottlenecks') or {}).get('people') or {}).get(name) or ():
+            n = (schedule[name].get(row['id']) or {}).get('places')
+            if n:
+                row['places'] = n
+                row['text'] = '%s: busy %d%% of %d sessions at once (each working hour counted %d times), %s h of %s.' % (row['id'], row['load'], n, n, hours_text(row['busy']), work)
 
 def returns_of(history):
     r = read_events(history)
@@ -558,7 +668,14 @@ def try_change(plan, name):
     if not graph['ok']:
         return {'version': VERSION, 'ok': False, 'problems': problems + graph['problems']}
     ranked = [e['key'] for e in sorted(plan['order'], key=lambda e: e['rank'])]
-    schedule = build_schedule(graph, ranked, params)
+    try:
+        schedule = build_schedule(graph, ranked, params)
+    except OverflowError as e:
+        return _refused(problems + graph['problems'], 'E_TOO_LONG', too_long_text(e, 'The plan with this change'))
+    except RuntimeError as e:
+        if not str(e).startswith('the plan cannot place task'):
+            raise
+        return _refused(problems + graph['problems'], 'E_CANNOT_PLACE', 'With this change %s.' % e)
     rows = {}
     for k, row in plan['graph']['tasks'].items():
         row = dict(row)

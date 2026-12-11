@@ -33,13 +33,15 @@ def _days(minutes, axis):
     text = days_text(abs(minutes), axis)
     return '%s %s' % (text, 'day' if text == '1' else 'days')
 
-def plain_plan(tasks, params):
+def plain_plan(tasks, params, order=None):
     graph = build_graph(tasks, params)
     if not graph['ok']:
         return {'ok': False, 'problems': graph['problems']}
     c = cpm(graph, graph['axis'])
     scores = score_terms(graph, c, params)
     ranked = rank(scores)
+    if order is not None and sorted(order) == sorted(ranked):
+        ranked = list(order)
     return {'ok': True, 'problems': graph['problems'], 'graph': graph, 'cpm': c, 'scores': scores, 'ranked': ranked, 'schedule': build_schedule(graph, ranked, params)}
 
 def _team_word(value):

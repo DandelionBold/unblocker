@@ -13,7 +13,7 @@
 import json
 from datetime import date
 from fractions import Fraction
-from . import brief, web_core
+from . import brief, simulate_core, web_core
 from .report import _day_of as _report_day_of
 from .report import esc
 from .shapes import natural_key
@@ -164,7 +164,7 @@ def overview_page(ctx):
     plan = ctx.plan
     totals = _totals(ctx)
     grow = web_core.growth_line(plan)
-    body = ([grow] if grow else []) + [card('When it is done' if _named_days(plan) else 'When it ends', _when(ctx))]
+    body = ([grow] if grow else []) + [card('When it is done' if _named_days(plan) else 'When it ends', _when(ctx) + web_core.order_line(plan))]
     body.append('<div class="ov-sec">%s</div>' % stats([stat(word, totals[s], note, link=href('/tasks', state=s)) for s, word, note in STATE_LINKS]))
     held = _held_by_review(ctx)
     body.append('<div class="ov-sec">%s</div>' % _ready_card(ctx))
@@ -255,7 +255,7 @@ def forecast_page(ctx):
             form = '<p class="ov-line">This view cannot start a run: whoever runs the planner can, from this page. On a big board it takes a few minutes.</p>'
     n = run_count(ctx, fc) if shape else None
     rests = '<p class="ov-line fc-rests">The answers rest on %s futures; more futures make them steadier.</p>' % num(n) if n else ''
-    body.append('<div class="ov-sec">%s</div>' % card('Every future, as a dot', '<p class="ov-line">%s</p>%s%s%s%s%s%s' % (said, pic, foot, reach, _spread(fc) if shape else '', rests, form)))
+    body.append('<div class="ov-sec">%s</div>' % card('Every future, as a dot', '<p class="ov-line">%s</p>%s%s%s%s%s%s' % (said, pic, foot, reach, _spread(fc, plan) if shape else '', rests, form)))
     body.append('<div class="ov-sec">%s</div>' % card('How it works', _how(ctx, fc)))
     if shape:
         bars = _drivers(plan, fc)
@@ -339,8 +339,7 @@ def _far(plan, row, minute):
     if row['plain'] is None:
         return ''
     pd = (plan.get('axis') or {}).get('minutes_per_day') or 480
-    t0 = (plan.get('axis') or {}).get('t0') or 0
-    n = int((minute - 1 - t0) // pd) - int((row['plain'] - 1 - t0) // pd)
+    n = int((minute - 1) // pd) - int((row['plain'] - 1) // pd)
     own = 'the plan&#8217;s own day (%s)' % esc(_day_text(plan, row['plain']))
     if n == 0:
         return 'On ' + own
@@ -358,8 +357,7 @@ def give_or_take(plan, row, p):
     if not pair:
         return ''
     pd = (plan.get('axis') or {}).get('minutes_per_day') or 480
-    t0 = (plan.get('axis') or {}).get('t0') or 0
-    lo, hi = (int((m - 1 - t0) // pd) for m in pair)
+    lo, hi = (int((m - 1) // pd) for m in pair)
     half = -(-(hi - lo) // 2)
     n = row.get('n') or len(row.get('runs') or []) or None
     said = 'less than a working day' if half == 0 else '%s working %s' % (num(half), 'day' if half == 1 else 'days')
@@ -587,7 +585,36 @@ LUCK_KINDS = ('size', 'returns', 'review', 'merge', 'answers', 'days_off', 'pace
 def _luck_word(kind):
     return LUCK_WORDS.get(str(kind), str(kind).replace('_', ' '))
 
-def _spread(fc):
+def _share(v):
+    return '%s%%' % _tenth(v * 100)
+
+def _returns_said(plan, fc):
+    sp = fc.get('spread') if isinstance(fc.get('spread'), dict) else {}
+    source = sp.get('returns')
+    if source not in ('measured', 'none', 'given'):
+        return ''
+    params = plan.get('parameters') or {}
+    given = params.get('return_chance')
+    measured = simulate_core.measured_return_share(params)
+    if source == 'measured':
+        return 'A review sends the work back %s: measured from the pace history, the share of hand-overs that came back.' % ('%s of the time' % _share(measured) if _num_ok(measured) else 'as often as measured')
+    if source == 'none':
+        if _num_ok(given) and given == 0:
+            return 'No review sends work back in these futures: the share is set to 0.'
+        if not isinstance(params.get('pace_history'), dict) or 'events' not in params['pace_history']:
+            why = 'no pace history of events measures how often work comes back'
+        elif _num_ok(measured):
+            why = 'the pace history shows no task handed to review twice'
+        else:
+            why = 'the pace history holds no hand-over to review to measure it from'
+        return 'No review sends work back in these futures: the plan works to paces, and a pace already holds the time spent on work sent back; %s.' % why
+    on = fc.get('luck_on')
+    if isinstance(on, (list, tuple)) and 'returns' not in on or (isinstance(on, dict) and (not on.get('returns'))):
+        return 'No review sends work back in these futures: at most 0 returns a task.'
+    usual = not _num_ok(given) or given == simulate_core.DEFAULT_RETURN_CHANCE
+    return 'A review sends the work back %s of the time: %s.' % (_share(simulate_core.DEFAULT_RETURN_CHANCE if usual else given), 'the usual share, as the plan works to no pace that would hold it' if usual else 'the share the parameters give')
+
+def _spread(fc, plan=None):
     sp = fc.get('spread') if isinstance(fc.get('spread'), dict) else None
     on = fc.get('luck_on')
     if sp is None and on is None:
@@ -620,10 +647,12 @@ def _spread(fc):
         kinds_off = [_luck_word(k) for k in LUCK_KINDS if k not in on]
     if kinds_on:
         bits.append('Luck played: %s.' % ', '.join((esc(k) for k in kinds_on)))
+    if plan is not None:
+        bits.append(esc(_returns_said(plan, fc)))
     left = list(kinds_off)
     left.append('new tasks arriving')
     bits.append('Not in it: %s.' % ', '.join((esc(k) for k in left)))
-    return '<p class="ov-line fc-spread">%s</p>' % ' '.join(bits)
+    return '<p class="ov-line fc-spread">%s</p>' % ' '.join((b for b in bits if b))
 
 def _drivers(plan, fc):
     if not isinstance(fc.get('moved'), dict):

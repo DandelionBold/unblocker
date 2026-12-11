@@ -90,7 +90,9 @@ def resolve_team(started, params):
         for r in reviewers:
             d = by_id.get(r['id'])
             if d is not None:
-                r['hours_per_day'], r['days_off'] = (d['hours_per_day'], list(d['days_off']))
+                both = sorted(set(d['days_off']) | set(r.get('days_off') or ()))
+                d['days_off'] = both
+                r['hours_per_day'], r['days_off'] = (d['hours_per_day'], list(both))
     return (developers, reviewers, problems)
 
 def may_take(person, track):
@@ -264,8 +266,17 @@ def build_graph(tasks, params):
     if has_errors(problems):
         return graph
     graph['paces'] = apply_paces(developers, reviewers, params, problems)
+    if params.get('writers_review') == 'together':
+        if reviewers is None:
+            reviewers = []
+        if len({p['id'] for p in list(developers) + list(reviewers)}) < 2:
+            problems.append(problem('error', 'E_BAD_PARAMETER', [], 'Parameter "writers_review": "together" has the writers review each other\'s work while they write, so it needs at least two people; %s alone would review their own code.' % developers[0]['id']))
+            return graph
     if params.get('writers_review') and reviewers is not None:
         reviewers = writers_review(developers, reviewers, params, graph['paces'])
+    unused = [d['id'] for d in developers if d.get('review_parallel') is not None and d['id'] not in {r['id'] for r in reviewers or ()}]
+    if unused:
+        problems.append(problem('warning', 'W_REVIEW_PARALLEL_UNUSED', [], 'review_parallel is not used for %s: it is the reviewing sessions of a writer who reviews by the setting writers_review, and %s.' % (', '.join(unused), 'that setting is off' if not params.get('writers_review') else 'there is no reviewer list')))
     _velocities(developers, reviewers, open_tasks, info, parts)
     by_id = {d['id']: d for d in developers}
     no_developer = []
@@ -298,6 +309,8 @@ def build_graph(tasks, params):
         problems.append(problem('error', 'E_NO_DEVELOPER_FOR_TRACK', no_developer, 'No developer may take the track of these tasks: %s.' % ', '.join(('%s (%s)' % (k, info[k]['track']) for k in no_developer))))
     if no_reviewer:
         problems.append(problem('error', 'E_NO_REVIEWER_FOR_TRACK', no_reviewer, 'No reviewer may take the track of these tasks: %s.' % ', '.join(('%s (%s)' % (k, info[k]['track']) for k in no_reviewer))))
+    if params.get('review_own', 'when_needed') == 'never' and reviewers is not None and (not no_reviewer):
+        problems.extend(_own_review_refused(open_tasks, info, parts, developers, reviewers))
     if has_errors(problems):
         return graph
     part_succs = {pid: [] for pid in parts}
@@ -340,6 +353,30 @@ def build_graph(tasks, params):
         for i, k in enumerate(keys):
             info[k]['order_in_level'] = i
     return graph
+
+def _own_review_refused(open_tasks, info, parts, developers, reviewers):
+    rev_ids = {r['id'] for r in reviewers}
+    stuck = {}
+    for t in open_tasks:
+        key = t['key']
+        facts = info[key]
+        if not any((parts[p]['needs_review'] for p in facts['parts'])):
+            continue
+        if facts['owner'] is not None:
+            writers = [facts['owner']]
+        elif facts['assignee'] is not None:
+            writers = [facts['assignee']]
+        else:
+            writers = [d['id'] for d in developers if may_take(d, facts['track'])] or [d['id'] for d in developers]
+        for w in writers:
+            if w in rev_ids and (not any((r['id'] != w and may_take(r, facts['track']) for r in reviewers))):
+                stuck.setdefault(w, []).append(key)
+    out = []
+    for w in sorted(stuck, key=natural_key):
+        keys = sorted(stuck[w], key=natural_key)
+        shown = ', '.join(keys[:5]) + (' and %d more' % (len(keys) - 5) if len(keys) > 5 else '')
+        out.append(problem('error', 'E_NO_OTHER_REVIEWER', keys, 'review_own is "never", but nobody but %s may review %s\'s tasks (%s): they could never be reviewed. Add a reviewer who may take that work, or set review_own to "when_needed".' % (w, w, shown)))
+    return out
 
 def areas_of(tasks, info, developers):
     team = {d['id'] for d in developers}
@@ -568,11 +605,16 @@ def writers_review(developers, reviewers, params, paces):
     named = {r['id'] for r in reviewers}
     given = params.get('writers_review_pace')
     pace = given if given is not None else writers_mean_pace(reviewers)
+    together = params.get('writers_review') == 'together'
     out = list(reviewers)
     for d in developers:
         if d['id'] in named:
             continue
         r = {'id': d['id'], 'kind': d.get('kind') or 'person', 'tracks': list(d.get('tracks') or []), 'hours_per_day': d['hours_per_day'], 'days_off': list(d.get('days_off') or []), 'speed': 1, 'in_hand': d['in_hand'], 'first': 'write', 'from_setting': True}
+        if together:
+            r['beside'] = True
+        if d.get('review_parallel') is not None:
+            r['parallel'] = d['review_parallel']
         if pace is not None:
             r['velocity'] = pace
             paces.setdefault(d['id'], {})['reviews'] = {'used': pace, 'measured': None, 'forced': False, 'from_setting': 'given' if given is not None else 'mean'}

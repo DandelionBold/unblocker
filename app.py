@@ -13,9 +13,12 @@
 import argparse
 import csv
 import datetime
+import hashlib
 import inspect
 import io
+import ipaddress
 import json
+import math
 import os
 import socket
 import sys
@@ -28,11 +31,12 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 from planner import brief, web_check, web_core, web_overview
 from planner.cli import Trouble, _developers, read_json, read_text
-from planner.importers import from_jira_csv, status_mapping
+from planner.importers import Unreadable, from_jira_csv, status_mapping
 from planner.plan import make_plan
-from planner.shapes import PARAMETER_NAMES, QUIET_DEFAULTS, natural_key, REVIEW_ORDERS as REVIEW_ORDER_WORDS
-from planner.web_settings import FIELDS, HAND_OUTS, READING_WORD, START_WHENS, dates_in, days_words, hand_out_of, team_rows
+from planner.shapes import PARALLEL_MOST, PARAMETER_NAMES, QUIET_DEFAULTS, VELOCITY_MOST, WRITERS_REVIEW_TOGETHER, natural_key, REVIEW_ORDERS as REVIEW_ORDER_WORDS
+from planner.web_settings import FIELDS, HAND_OUTS, ORDER_SEARCHES, READING_WORD, REVIEW_OWNS, START_WHENS, WRITERS_REVIEWS, dates_in, days_words, hand_out_of, team_rows
 LOCAL = ('127.0.0.1', '::1', '::ffff:127.0.0.1')
+POST_MOST = 4 * 1024 * 1024
 FORECAST_RUNS = 100
 FORECAST_MIN_RUNS = 20
 FORECAST_SECONDS = 100
@@ -43,7 +47,28 @@ def when_text(moment):
     return '%s %d %s %d:%02d %s' % (moment.strftime('%a'), moment.day, moment.strftime('%b'), hour, moment.minute, 'AM' if moment.hour < 12 else 'PM')
 
 def new_source(path, link='Blocks', hours_per_point=None, statuses=None, overrides=None, forecast=False, area=None):
-    return {'path': path, 'link': link or 'Blocks', 'hours_per_point': hours_per_point, 'statuses': dict(statuses or {}), 'overrides': dict(overrides or {}), 'forecast': bool(forecast), 'plan_file': None, 'area': area}
+    return {'path': path, 'link': link or 'Blocks', 'hours_per_point': hours_per_point, 'statuses': dict(statuses or {}), 'overrides': dict(overrides or {}), 'forecast': bool(forecast), 'plan_file': None, 'area': area, 'searches': {}}
+SEARCHES_KEPT = 6
+SEARCH_FREE = ('runs', 'percentiles')
+
+def search_key(data):
+    params = data.get('parameters') or {}
+    short = params.get('order').strip() if isinstance(params.get('order'), str) else None
+    if (params.get('order_search') or short) != 'search':
+        return None
+    kept = {k: v for k, v in params.items() if k not in SEARCH_FREE}
+    text = json.dumps({'tasks': data.get('tasks'), 'parameters': kept}, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+def _keep_search(src, key, plan):
+    found = plan.get('order_search') if plan.get('ok') else None
+    if key is None or not isinstance(found, dict):
+        return
+    kept = src.setdefault('searches', {})
+    kept.pop(key, None)
+    kept[key] = found
+    while len(kept) > SEARCHES_KEPT:
+        kept.pop(next(iter(kept)))
 APP_REVIEW_ORDER = 'frees_most'
 
 def _merge(data, overrides):
@@ -78,13 +103,19 @@ def read_history(path):
         raise Trouble('%s must hold a pace history: an object with "measured_on", "weeks", "written" and "reviewed", or with "measured_on" and "events".' % os.path.basename(path))
     return data
 
+class Unusable(Trouble):
+    pass
+
 def _csv_tasks(rows, src):
     more = {}
     if src.get('area'):
         if 'area' not in inspect.signature(from_jira_csv).parameters:
             raise Trouble('--area is not known to this planner yet; the export is read without areas.')
         more['area'] = src['area']
-    return from_jira_csv(rows, link=src['link'], hours_per_point=src['hours_per_point'], statuses=src['statuses'] or None, **more)
+    try:
+        return from_jira_csv(rows, link=src['link'], hours_per_point=src['hours_per_point'], statuses=src['statuses'] or None, **more)
+    except Unreadable as e:
+        raise Unusable('%s: %s' % (os.path.basename(src['path']), e))
 
 def read_input(src):
     path = src['path']
@@ -147,7 +178,11 @@ def plan_source(src, forecast=None, now=None, add_to=None):
         if not ready.get('ok'):
             return (ready, notes, statuses)
         data = {'tasks': ready['tasks_in'], 'parameters': ready['parameters']}
-    plan = make_plan(_merge(data, src['overrides']), None, 'json', add_to=add_to, **_runs(fc))
+    merged = _merge(data, src['overrides'])
+    key = search_key(merged)
+    found = (src.get('searches') or {}).get(key) if key else None
+    plan = make_plan(merged, None, 'json', add_to=add_to, search_found=found, **_runs(fc))
+    _keep_search(src, key, plan)
     return (plan, notes, statuses)
 
 def load(path, forecast=False, developers=None, start=None):
@@ -193,14 +228,20 @@ def _swap(state, plan, notes=None, statuses=None, read=None):
 class Refused(Exception):
     pass
 
+def _finite(raw, said):
+    try:
+        value = float(raw)
+    except ValueError:
+        raise Refused(said)
+    if not math.isfinite(value):
+        raise Refused(said)
+    return value
+
 def _number(form, name, word, whole, low):
     raw = (form.get(FIELDS[name]) or '').strip()
     if raw == '':
         return None
-    try:
-        value = float(raw)
-    except ValueError:
-        raise Refused('%s "%s" is not a number.' % (word, raw))
+    value = _finite(raw, '%s "%s" is not a number.' % (word, raw))
     if whole and value != int(value):
         raise Refused('%s "%s" must be a whole number.' % (word, raw))
     if value < low:
@@ -220,15 +261,26 @@ def _pace_in(form, field, who, word):
     raw = (form.get(field) or '').strip()
     if raw == '':
         return None
-    try:
-        value = float(raw)
-    except ValueError:
-        raise Refused('%s: %s "%s" is not a number.' % (who, word, raw))
-    if not value > 0 or value != value or value == float('inf'):
+    value = _finite(raw, '%s: %s "%s" is not a number.' % (who, word, raw))
+    if not value > 0:
         raise Refused('%s: %s must be more than 0; %s was given.' % (who, word, raw))
+    if value > VELOCITY_MOST:
+        raise Refused('%s: %s must be at most %s; %s was given.' % (who, word, web_core.num(VELOCITY_MOST), raw))
     return int(value) if value == int(value) else value
 
-def _row_in(form, n, pid):
+def _sessions_in(form, field, who, word, was):
+    if field not in form:
+        return was
+    raw = (form.get(field) or '').strip()
+    if raw == '':
+        return 1
+    value = _finite(raw, '%s: %s "%s" is not a number.' % (who, word, raw))
+    if value != int(value) or not 1 <= value <= PARALLEL_MOST:
+        raise Refused('%s: %s must be a whole number from 1 to %d (1 is as measured); %s was given.' % (who, word, PARALLEL_MOST, raw))
+    return int(value)
+
+def _row_in(form, n, pid, was=None):
+    was = was or {}
     back = form.get(FIELDS['back']) or ''
     write_pace = None if back == '%s:writes' % n else _pace_in(form, FIELDS['write_pace'] % n, pid, 'tasks written a day')
     review_pace = None if back == '%s:reviews' % n else _pace_in(form, FIELDS['review_pace'] % n, pid, 'reviews a day')
@@ -239,19 +291,27 @@ def _row_in(form, n, pid):
         raise Refused('%s: "%s" is not what a person does first.' % (pid, first))
     if not writes and (not reviews):
         raise Refused('%s neither writes nor reviews. Tick one, or take them off the team.' % pid)
-    return {'id': pid, 'writes': writes, 'write_pace': write_pace if writes else None, 'reviews': reviews, 'review_pace': review_pace if reviews else None, 'first': first if writes and reviews else 'review'}
+    sessions = {}
+    for short, word in (('write', 'writing sessions at once'), ('review', 'reviewing sessions at once'), ('free', 'reviewing sessions at once')):
+        kind = {'write': 'writes', 'review': 'reviews', 'free': 'free'}[short]
+        if short == 'free' and (not was.get('free_review')):
+            sessions[short] = 1
+            continue
+        sessions[short] = 1 if back == '%s:%s_sessions' % (n, kind) else _sessions_in(form, FIELDS[short + '_sessions'] % n, pid, word, was.get(short + '_sessions') or 1)
+    return {'id': pid, 'writes': writes, 'write_pace': write_pace if writes else None, 'reviews': reviews, 'review_pace': review_pace if reviews else None, 'first': first if writes and reviews else 'review', 'write_sessions': sessions['write'] if writes else 1, 'review_sessions': sessions['review'] if reviews else 1, 'free_sessions': sessions['free'] if writes and (not reviews) else 1}
 
 def team_in(form, rows):
     new = (form.get(FIELDS['person'] % 'new') or '').strip()
     if FIELDS['person'] % 0 not in form and (not new):
         return None
     drop = form.get(FIELDS['drop'])
+    known = {r['id']: r for r in rows}
     out = []
     i = 0
     while FIELDS['person'] % i in form:
         pid = (form.get(FIELDS['person'] % i) or '').strip()
         if pid and str(i) != drop:
-            out.append(_row_in(form, i, pid))
+            out.append(_row_in(form, i, pid, known.get(pid)))
         i += 1
     if new:
         if any((r['id'] == new for r in out)):
@@ -260,10 +320,10 @@ def team_in(form, rows):
     return out
 
 def _same(rows):
-    return sorted(((r['id'], r['writes'], r['write_pace'], r['reviews'], r['review_pace'], r['first'] if r['writes'] and r['reviews'] else 'review') for r in rows))
+    return sorted(((r['id'], r['writes'], r['write_pace'], r['reviews'], r['review_pace'], r['first'] if r['writes'] and r['reviews'] else 'review', r.get('write_sessions') or 1, r.get('review_sessions') or 1, r.get('free_sessions') or 1) for r in rows))
 
-def _entry(base, row, pace, first=None):
-    out = {k: v for k, v in (base or {}).items() if v is not None and v != [] and (k not in ('velocity', 'first', 'review_minutes'))}
+def _entry(base, row, pace, first=None, places=1, review_places=1):
+    out = {k: v for k, v in (base or {}).items() if v is not None and v != [] and (k not in ('velocity', 'first', 'review_minutes', 'parallel', 'review_parallel'))}
     out['id'] = row['id']
     if out.get('kind') == 'person':
         out.pop('kind')
@@ -274,6 +334,10 @@ def _entry(base, row, pace, first=None):
         out.pop('speed')
     if first == 'write':
         out['first'] = 'write'
+    if places > 1:
+        out['parallel'] = places
+    if review_places > 1:
+        out['review_parallel'] = review_places
     return out
 
 def _days(raw, who=None):
@@ -313,7 +377,7 @@ def holidays_in(form, before):
     after = sorted(days)
     return None if after == sorted((str(d) for d in before)) else after
 
-def team_params(plan, rows, away=None):
+def team_params(plan, rows, away=None, rule=None):
     params = plan.get('parameters') or {}
     given = {}
     for name in ('developers', 'reviewers'):
@@ -327,10 +391,11 @@ def team_params(plan, rows, away=None):
             row = known[r['id']]
             base_dev = {k: row[k] for k in ('tracks', 'days_off') if row.get(k)}
         if r['writes']:
-            devs.append(_entry(base_dev, r, r['write_pace']))
+            free = r.get('free_sessions') or 1 if rule and (not r['reviews']) else 1
+            devs.append(_entry(base_dev, r, r['write_pace'], places=r.get('write_sessions') or 1, review_places=free))
         if r['reviews']:
             base_rev = given['reviewers'].get(r['id']) or {k: v for k, v in (base_dev or {}).items() if k in ('hours_per_day', 'days_off')}
-            revs.append(_entry(base_rev, r, r['review_pace'], r['first'] if r['writes'] else None))
+            revs.append(_entry(base_rev, r, r['review_pace'], r['first'] if r['writes'] else None, places=r.get('review_sessions') or 1))
     for entry in devs + revs:
         if entry['id'] in (away or {}):
             entry.pop('days_off', None)
@@ -338,13 +403,21 @@ def team_params(plan, rows, away=None):
                 entry['days_off'] = list(away[entry['id']])
     return (devs, revs or 0)
 
+def _sessions_said(now, before):
+    if now > 1:
+        return ', %d sessions at once (forced)' % now
+    return ', 1 session at once (as measured)' if before > 1 else ''
+
 def _person_words(r, was=None):
     was = was or {}
     said = []
     if r['writes']:
-        said.append('writes %s tasks a day' % _show(r['write_pace']) if r['write_pace'] is not None else 'writes at the measured pace' if was.get('write_measured') is not None else 'writes (no pace)')
+        said.append(('writes %s tasks a day' % _show(r['write_pace']) if r['write_pace'] is not None else 'writes at the measured pace' if was.get('write_measured') is not None else 'writes (no pace)') + _sessions_said(r.get('write_sessions') or 1, was.get('write_sessions') or 1))
     if r['reviews']:
-        said.append('reviews %s a day' % _show(r['review_pace']) if r['review_pace'] is not None else 'reviews at the measured pace' if was.get('review_measured') is not None else 'reviews (no pace)')
+        said.append(('reviews %s a day' % _show(r['review_pace']) if r['review_pace'] is not None else 'reviews at the measured pace' if was.get('review_measured') is not None else 'reviews (no pace)') + _sessions_said(r.get('review_sessions') or 1, was.get('review_sessions') or 1))
+    free = _sessions_said(r.get('free_sessions') or 1, was.get('free_sessions') or 1)
+    if free and r['writes'] and (not r['reviews']):
+        said.append('reviews by the rule "Who reviews"' + free)
     text = ' and '.join(said)
     if r['writes'] and r['reviews']:
         text += ', %s first' % ('writing' if r['first'] == 'write' else 'reviewing')
@@ -380,11 +453,34 @@ def change_settings(state, form, timer=time.monotonic):
     asked = team_in(form, rows)
     team_said = []
     away = away_in(form, rows)
+    rule = _old(params, 'writers_review')
+    who = form.get(FIELDS['writers_review'])
+    if who:
+        answers = {'off': False, 'on': True, 'together': WRITERS_REVIEW_TOGETHER}
+        if who not in answers:
+            raise Refused('"%s" is not an answer to who reviews.' % who)
+        if answers[who] != (WRITERS_REVIEW_TOGETHER if rule == WRITERS_REVIEW_TOGETHER else bool(rule)):
+            wanted['writers_review'] = answers[who]
+        rule = answers[who]
+        if rule and FIELDS['writers_review_pace'] in form:
+            pace = _number(form, 'writers_review_pace', "The writers' reviewing pace", False, 0.01)
+            if pace != params.get('writers_review_pace'):
+                wanted['writers_review_pace'] = pace
+        elif not rule and params.get('writers_review_pace') is not None:
+            wanted['writers_review_pace'] = None
+    dropped = [] if rule else [r['id'] for r in rows if (r.get('free_sessions') or 1) > 1]
+    if not rule:
+        rows = [dict(r, free_sessions=1) for r in rows]
+        asked = None if asked is None else [dict(r, free_sessions=1) for r in asked]
     if asked is not None and (_same(asked) != _same(rows) or away):
         if not any((r['writes'] for r in asked)):
             raise Refused('Nobody on the team writes. At least one person must write.')
-        wanted['developers'], wanted['reviewers'] = team_params(old, asked, away)
+        wanted['developers'], wanted['reviewers'] = team_params(old, asked, away, rule)
         team_said = _team_said(rows, asked) + [_away_said(pid, days) for pid, days in sorted(away.items(), key=lambda kv: natural_key(kv[0])) if any((r['id'] == pid for r in asked))]
+    elif dropped:
+        wanted['developers'], wanted['reviewers'] = team_params(old, rows if asked is None else asked, away, rule)
+    if dropped:
+        team_said.append('%s no longer %s by the rule, so the reviewing sessions at once given there go with it' % (', '.join(dropped), 'reviews' if len(dropped) == 1 else 'review'))
     holidays = holidays_in(form, params.get('holidays') or [])
     if holidays is not None:
         wanted['holidays'] = holidays
@@ -420,19 +516,18 @@ def change_settings(state, form, timer=time.monotonic):
             if 'hand_out' not in PARAMETER_NAMES:
                 raise Refused('Who takes a task nobody is named for cannot be changed yet: this planner does not know that setting. Nothing was saved.')
             wanted['hand_out'] = hand
-    who = form.get(FIELDS.get('writers_review', 'writers_review'))
-    if who:
-        if who not in ('on', 'off'):
-            raise Refused('"%s" is not an answer to who reviews.' % who)
-        on = who == 'on'
-        if on != bool(params.get('writers_review')):
-            wanted['writers_review'] = on
-        if on and FIELDS.get('writers_review_pace', 'writers_review_pace') in form:
-            pace = _number(form, 'writers_review_pace', "The writers' reviewing pace", False, 0.01)
-            if pace != params.get('writers_review_pace'):
-                wanted['writers_review_pace'] = pace
-        elif not on and params.get('writers_review_pace') is not None:
-            wanted['writers_review_pace'] = None
+    own = form.get(FIELDS['review_own'])
+    if own:
+        if own not in dict(((v, w) for v, w, _ in REVIEW_OWNS)):
+            raise Refused('"%s" is not an answer to whether a person may review their own task.' % own)
+        if own != _old(params, 'review_own'):
+            wanted['review_own'] = own
+    searched = form.get(FIELDS['order_search'])
+    if searched:
+        if searched not in dict(((v, w) for v, w, _ in ORDER_SEARCHES)):
+            raise Refused('"%s" is not a way to order the work.' % searched)
+        if searched != _old(params, 'order_search'):
+            wanted['order_search'] = searched
     hours = _number(form, 'review_hours', 'Hours for one review', False, 0.1)
     old_h = params.get('review_hours')
     old_typ = old_h.get('typical') if isinstance(old_h, dict) else old_h
@@ -479,16 +574,20 @@ def change_settings(state, form, timer=time.monotonic):
     _swap(state, plan, notes, statuses)
     keep_record(state, plan, _clock(state), write=False)
     state['plan_seconds'] = took
-    words = {'developers': 'developers', 'reviewers': 'reviewers', 'review_hours': 'hours for one review', 'in_hand': 'tasks held at once', 'review_order': 'the review order', 'review_wait_limit_days': 'days a review may wait', 'start_when': 'when a task may start', 'target_per_week': 'the target a week for each person', 'review_target_per_week': "the reviewers' target a week for each", 'hand_out': 'who takes a task nobody is named for', 'writers_review': 'who reviews', 'writers_review_pace': "the writers' reviewing pace"}
+    words = {'developers': 'developers', 'reviewers': 'reviewers', 'review_hours': 'hours for one review', 'in_hand': 'tasks held at once', 'review_order': 'the review order', 'review_wait_limit_days': 'days a review may wait', 'start_when': 'when a task may start', 'target_per_week': 'the target a week for each person', 'review_target_per_week': "the reviewers' target a week for each", 'hand_out': 'who takes a task nobody is named for', 'writers_review': 'who reviews', 'writers_review_pace': "the writers' reviewing pace", 'review_own': 'may a person review their own task', 'order_search': 'the order of the work'}
     shown = {'merged': 'when the code before it is merged', 'written': 'when the code before it is written'}
     shown.update(((v, w.lower()) for v, w, _ in HAND_OUTS))
-    choices = ('start_when', 'hand_out', 'writers_review')
+    picked = {'review_own': dict(((v, w.lower()) for v, w, _ in REVIEW_OWNS)), 'order_search': dict(((v, w.lower()) for v, w, _ in ORDER_SEARCHES))}
+    choices = ('start_when', 'hand_out', 'writers_review', 'review_own', 'order_search')
 
     def show(k, v):
         if k in ('start_when', 'hand_out'):
             return shown.get(v, v)
+        if k in picked:
+            return picked[k].get(v, v)
         if k == 'writers_review':
-            return 'writers review too, when they have nothing to write' if v else 'only the reviewers review'
+            answer = 'together' if v == WRITERS_REVIEW_TOGETHER else 'on' if v else 'off'
+            return dict(((a, w.lower()) for a, w, _ in WRITERS_REVIEWS))[answer]
         if k == 'writers_review_pace' and v is None:
             return "the reviewers' mean"
         if k in ('target_per_week', 'review_target_per_week') and v is None:
@@ -512,22 +611,34 @@ RECORDS = 'plan-history'
 def records_folder(state):
     return state.get('records') or os.path.join(os.path.dirname(os.path.abspath(state['source']['path'])), RECORDS)
 
-def read_records(folder):
+def _write_record(path, rec):
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(json.dumps(rec, sort_keys=True, indent=1, ensure_ascii=False) + '\n')
+
+def read_records(folder, trim=False):
     out = []
     try:
-        names = sorted(os.listdir(folder))
+        names = sorted((n for n in os.listdir(folder) if len(n) == 15 and n.endswith('.json')))
     except OSError:
         return out
-    for name in names:
-        if len(name) != 15 or not name.endswith('.json'):
-            continue
+    lean = len(names) - web_check.RECENT_WITH_DAYS
+    for i, name in enumerate(names):
+        path = os.path.join(folder, name)
         try:
-            with open(os.path.join(folder, name), encoding='utf-8') as f:
+            with open(path, encoding='utf-8') as f:
                 rec = json.load(f)
         except (OSError, ValueError):
             continue
-        if isinstance(rec, dict) and rec.get('made_on') and isinstance(rec.get('plan'), dict):
-            out.append(rec)
+        if not (isinstance(rec, dict) and rec.get('made_on') and isinstance(rec.get('plan'), dict)):
+            continue
+        if i < lean and 'days' in rec:
+            rec = web_check.without_days(rec)
+            if trim:
+                try:
+                    _write_record(path, rec)
+                except OSError:
+                    pass
+        out.append(rec)
     return out
 
 def forced_of(src, plan):
@@ -548,13 +659,13 @@ def keep_record(state, plan, now, write=True):
         try:
             os.makedirs(folder, exist_ok=True)
             written = os.path.join(folder, rec['made_on'] + '.json')
-            with open(written, 'w', encoding='utf-8', newline='\n') as f:
-                f.write(json.dumps(rec, sort_keys=True, indent=1, ensure_ascii=False) + '\n')
+            _write_record(written, rec)
         except OSError as e:
             state['meta'].setdefault('notes', []).append('The weekly record could not be written: %s' % e)
             written = None
+    records = read_records(folder, trim=written is not None)
     with state['lock']:
-        state['meta']['check'] = {'records': read_records(folder), 'folder': os.path.basename(folder)}
+        state['meta']['check'] = {'records': records, 'folder': os.path.basename(folder)}
     return written
 
 def _clock(state):
@@ -631,10 +742,60 @@ def start_forecast(state, timer=time.monotonic, clock=datetime.datetime.now):
 def is_local(address):
     return address in LOCAL
 
+def machine_names(hostname=None):
+    name = (socket.gethostname() if hostname is None else hostname) or ''
+    name = name.strip().lower().rstrip('.')
+    names = {'localhost'}
+    if name:
+        first = name.partition('.')[0]
+        names |= {name, first, first + '.local'}
+    return names
+
+def host_name(host):
+    host = (host or '').strip().lower()
+    if host.startswith('['):
+        return host[1:].partition(']')[0]
+    return host.rpartition(':')[0] if host.count(':') == 1 else host
+
+def own_host(host, names):
+    name = host_name(host)
+    if not name:
+        return False
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        return name in names
+
+def same_site(headers, names):
+    host = (headers.get('Host') or '').strip().lower()
+    if not own_host(host, names):
+        return False
+    origin = headers.get('Origin')
+    if origin is not None:
+        return origin.strip().lower() in ('http://' + host, 'https://' + host)
+    site = headers.get('Sec-Fetch-Site')
+    if site is not None:
+        return site.strip().lower() in ('same-origin', 'none')
+    referer = headers.get('Referer')
+    if referer is not None:
+        ref = referer.strip().lower()
+        return any((ref == scheme + host or ref.startswith(scheme + host + '/') for scheme in ('http://', 'https://')))
+    return True
+
+def post_length(headers):
+    try:
+        length = int(headers.get('Content-Length') or 0)
+    except ValueError:
+        return None
+    return length if 0 <= length <= POST_MOST else None
+
 def _form(body):
     return web_core.parse_query(body.decode('utf-8', 'replace'))
+FOREIGN = "This app answers only at this machine's own address: localhost, an address in numbers, or the machine's own name."
 
-def make_handler(state, shared=False, clock=datetime.datetime.now):
+def make_handler(state, shared=False, clock=datetime.datetime.now, names=None):
+    names = set(names) if names is not None else machine_names()
 
     class Handler(BaseHTTPRequestHandler):
         server_version = 'planner'
@@ -667,22 +828,35 @@ def make_handler(state, shared=False, clock=datetime.datetime.now):
                         state['meta']['refused'] = None
             self._send(status, headers, body, head_only)
 
+        def _foreign(self):
+            if own_host(self.headers.get('Host'), names):
+                return False
+            self._plain(403, FOREIGN)
+            return True
+
         def do_GET(self):
-            self._get()
+            if not self._foreign():
+                self._get()
 
         def do_HEAD(self):
-            self._get(head_only=True)
+            if not self._foreign():
+                self._get(head_only=True)
 
         def _plain(self, status, text):
             data = text.encode('utf-8')
             self._send(status, [('Content-Type', 'text/plain; charset=utf-8'), ('Content-Length', str(len(data)))], data)
 
         def do_POST(self):
-            length = int(self.headers.get('Content-Length') or 0)
+            length = post_length(self.headers)
+            if length is None:
+                self.close_connection = True
+                return self._plain(400, 'That change gives no length that can be used.')
             body = self.rfile.read(length) if length else b''
             path = self.path.partition('?')[0]
             if self._reader():
                 return self._plain(403, 'Only the person who started the app can change the plan.')
+            if not same_site(self.headers, names):
+                return self._plain(403, "A change is taken only from the app's own pages, opened at this machine's own address.")
             back = path
             try:
                 if path == '/settings':
@@ -717,20 +891,35 @@ def make_handler(state, shared=False, clock=datetime.datetime.now):
             return default
     return Handler
 
-def make_server(state, port=8737, share=False):
+def make_server(state, port=8737, share=False, names=None):
     state.setdefault('lock', threading.Lock())
     state.setdefault('busy', None)
     state.setdefault('source', new_source((state.get('meta') or {}).get('source') or 'plan.json'))
     state['meta'].setdefault('refused', None)
-    server = ThreadingHTTPServer(('0.0.0.0' if share else '127.0.0.1', port), make_handler(state, shared=share))
+    server = ThreadingHTTPServer(('0.0.0.0' if share else '127.0.0.1', port), make_handler(state, shared=share, names=names))
     server.daemon_threads = True
     return server
 
-def own_address():
+def own_address(net=socket):
+    for target in ('192.0.2.1', '10.255.255.255'):
+        try:
+            probe = net.socket(net.AF_INET, net.SOCK_DGRAM)
+        except OSError:
+            continue
+        try:
+            probe.connect((target, 9))
+            found = probe.getsockname()[0]
+        except OSError:
+            found = None
+        finally:
+            probe.close()
+        if found and (not found.startswith('127.')) and (found != '0.0.0.0'):
+            return found
     try:
-        return socket.gethostbyname(socket.gethostname())
+        found = net.gethostbyname(net.gethostname())
     except OSError:
         return None
+    return None if found.startswith('127.') else found
 
 def _positive(kind):
 
@@ -765,13 +954,17 @@ def parser():
     ap.add_argument('--hours-per-point', dest='hours_per_point', metavar='H', type=_positive(float), help='hours for one story point, when a task has no time estimate')
     ap.add_argument('--title', metavar='TEXT', help="the plan's name in the side bar")
     ap.add_argument('--start', metavar='WHEN', help='when the plan starts, "YYYY-MM-DD h:mm AM"')
-    ap.add_argument('--team', metavar='FILE', help='a JSON file of parameters: developers and reviewers with id and velocity (a person in both lists writes and reviews; their reviewers entry may say "first": "write"), start_when, target_per_week, review_target_per_week, hand_out, writers_review, writers_review_pace, and anything a parameters file takes; the options here are laid over it')
+    ap.add_argument('--team', metavar='FILE', help='a JSON file of parameters: developers and reviewers with id, velocity and parallel (sessions at once against the week the pace was measured: 1 is as measured, more is a forced what-if; a developer who reviews by writers_review may give review_parallel; a person in both lists writes and reviews, and their reviewers entry may say "first": "write"), start_when, target_per_week, review_target_per_week, hand_out, writers_review, writers_review_pace, review_own, order_search, search_tries, and anything a parameters file takes; the options here are laid over it')
     ap.add_argument('--pace-history', dest='pace_history', metavar='FILE', help='a JSON file of what the tracker measured each week (tasks written and reviews passed a person); a person given no velocity plans with the pace measured from it')
     ap.add_argument('--start-when', dest='start_when', choices=('merged', 'written'), help='a task may start when the code before it is merged, or when it is written')
     ap.add_argument('--target', dest='target_per_week', metavar='N', type=_positive(float), help='tasks each person who writes is asked to finish a week')
     ap.add_argument('--review-target', dest='review_target_per_week', metavar='N', type=_positive(float), help='reviews each person who reviews is asked to pass a week')
-    ap.add_argument('--hand-out', dest='hand_out', choices=('free', 'earliest', 'areas'), help='who takes a task nobody is named for: whoever is free first, whoever would finish it earliest, or the people who own its area')
+    ap.add_argument('--hand-out', dest='hand_out', choices=('free', 'earliest', 'areas', 'longest'), help='who takes a task nobody is named for: whoever is free first, whoever would finish it earliest, the people who own its area, or (longest) the free writer who has gone longest without work of either kind')
+    ap.add_argument('--order', dest='order_search', choices=('rules', 'search'), help='the order of the work: rules (the default, the order the order rules give) or search (a fixed number of orders tried with the same planner, the one that ends earliest planned, beside the day no order can end before; the same on every machine)')
+    ap.add_argument('--search-tries', dest='search_tries', metavar='N', type=_positive(int), help='with --order search: how many orders to try (default: from the size of the board, at most 1,000)')
     ap.add_argument('--writers-review', dest='writers_review', action='store_true', default=None, help='every writer also reviews, but only when they have nothing to write; never a task they wrote')
+    ap.add_argument('--writers-review-together', dest='writers_review', action='store_const', const=WRITERS_REVIEW_TOGETHER, help="every writer also reviews the others' work in turn with their own writing (a review takes one of their sessions); works with no reviewer named")
+    ap.add_argument('--review-own', dest='review_own', choices=('when_needed', 'never'), help='may a person who writes and reviews review a task they wrote: when_needed (the default: only when nobody else who reviews all along may) or never')
     ap.add_argument('--writers-review-pace', dest='writers_review_pace', metavar='N', type=_positive(float), help='with --writers-review: reviews each such writer passes a working day (default: the mean pace of the people who review)')
     ap.add_argument('--area', choices=('parent', 'component', 'label'), help="for a tracker's .csv: the column that gives each task its area")
     ap.add_argument('--records', metavar='FOLDER', help='where the weekly record of a plan made from a pace history is kept, one file a day (default: a folder plan-history beside the input)')
@@ -789,7 +982,7 @@ def source_of(args):
         overrides['pace_history'] = read_history(args.pace_history)
     if args.developers is not None:
         overrides['developers'] = _developers(args.developers)
-    for name in ('start', 'reviewers', 'review_hours', 'in_hand', 'review_order', 'review_wait_limit_days', 'start_when', 'target_per_week', 'review_target_per_week', 'hand_out', 'writers_review', 'writers_review_pace'):
+    for name in ('start', 'reviewers', 'review_hours', 'in_hand', 'review_order', 'review_wait_limit_days', 'start_when', 'target_per_week', 'review_target_per_week', 'hand_out', 'writers_review', 'writers_review_pace', 'order_search', 'search_tries', 'review_own'):
         value = getattr(args, name)
         if value is not None and value != '':
             if isinstance(value, float) and value == int(value):
@@ -810,6 +1003,9 @@ def main(argv=None, out=None):
     began = time.monotonic()
     try:
         plan, notes, found = plan_source(src, now=datetime.datetime.now())
+    except Unusable as e:
+        out.write('%s\n' % e)
+        return 1
     except Trouble as e:
         out.write('%s\n' % e)
         return 2

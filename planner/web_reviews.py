@@ -156,7 +156,7 @@ def reviews_page(ctx):
     keys = [row['key'] for row in shown]
     acts = copy_button(keys_text(ctx.plan, keys), 'Copy keys', 'Keys copied') + copy_button(jira_search(keys), 'Copy tracker search', 'Tracker search copied')
     foot = pager(page, pages, '/reviews', total=n, word='tasks in review')
-    body = ['<p class="rv-lead">%s</p>' % lead, top, card('Review in this order', queue, actions=acts, foot=foot, flush=True), card('In review, by who wrote it', _by_author(ctx, rows), flush=True)]
+    body = ['<p class="rv-lead">%s</p>' % lead, web_core.order_line(ctx.plan), top, card('Review in this order', queue, actions=acts, foot=foot, flush=True), card('In review, by who wrote it', _by_author(ctx, rows), flush=True)]
     return Page(title, ''.join(body), subtitle=sub, active='reviews')
 
 def _planned(ctx):
@@ -211,7 +211,7 @@ def bottlenecks_page(ctx):
     elif tried:
         say += _tried_failed(tried)
     ctx_draw = tried['ctx'] if ghost else ctx
-    body = [web_core.growth_line(ctx.plan), web_core.pace_days(ctx.plan), say, _levers(ctx), _past(ctx.plan), _key(ch, ghost), '<div class="bn-box" role="region" tabindex="0" aria-label="Written against merged">%s</div>' % ctx.memo('bottlenecks.svg:%s:%s' % (ctx.query.get('week'), tried['name'] if ghost else ''), lambda: _chart(ctx_draw, f, ch, ghost)), _week_line(ctx, ch), _numbers(ch), '<script type="application/json" id="bn-data">%s</script>' % dumps([[w['label'], w['iso'], w['wrote'], w['merged'], w['waiting'], href('/flow', **{'from': w['iso']})] for w in ch['weeks']]).replace('<', '\\u003c')]
+    body = [web_core.growth_line(ctx.plan), web_core.pace_days(ctx.plan), web_core.order_line(ctx.plan), say, _levers(ctx), _past(ctx.plan), _key(ch, ghost), '<div class="bn-box" role="region" tabindex="0" aria-label="Written against merged">%s</div>' % ctx.memo('bottlenecks.svg:%s:%s' % (ctx.query.get('week'), tried['name'] if ghost else ''), lambda: _chart(ctx_draw, f, ch, ghost)), _week_line(ctx, ch), _numbers(ch), '<script type="application/json" id="bn-data">%s</script>' % dumps([[w['label'], w['iso'], w['wrote'], w['merged'], w['waiting'], href('/flow', **{'from': w['iso']})] for w in ch['weeks']]).replace('<', '\\u003c')]
     return Page(title, ''.join(body), subtitle=sub, active='bottlenecks')
 
 def _chart_facts(ctx, f):
@@ -234,7 +234,7 @@ def _chart_facts(ctx, f):
     writers = _writers(plan)
     rtarget = (plan.get('parameters') or {}).get('review_target_per_week')
     rtarget = rtarget if isinstance(rtarget, (int, float)) and (not isinstance(rtarget, bool)) and (rtarget > 0) else None
-    return {'writers': writers, 'team': target * max(1, writers) if target else None, 'review_target': rtarget, 'reviewers': _reviewers(plan), 'weeks': weeks, 'total': total, 'pre': pre, 'has_merge': has_merge, 'rate_w': rate_w, 'rate_m': rate_m, 'widest': widest, 'wd': wd, 'target': target, 'days': days, 'review_pace': _review_pace(plan), 'free_writers': _free_writers(plan)}
+    return {'writers': writers, 'team': target * max(1, writers) if target else None, 'review_target': rtarget, 'reviewers': _reviewers(plan), 'weeks': weeks, 'total': total, 'pre': pre, 'has_merge': has_merge, 'rate_w': rate_w, 'rate_m': rate_m, 'widest': widest, 'wd': wd, 'target': target, 'days': days, 'review_pace': _review_pace(plan), 'review_sessions': review_sessions(plan), 'free_writers': _free_writers(plan)}
 
 def _rate_over(weeks, field, wd, last_day):
     whole = [w for w in weeks if w['b'] - w['a'] + 1 >= wd and (last_day is None or w['b'] <= last_day)][:NEAR_WEEKS]
@@ -270,6 +270,21 @@ def _review_pace(plan):
             out.append((str(row.get('id')), v))
     return sorted(out, key=lambda r: (-r[1], natural_key(r[0])))
 
+def review_sessions(plan):
+    out = {}
+    for row in (plan.get('team') or {}).get('people') or []:
+        role = row.get('role')
+        if row.get('reviews_when_free') or role not in ('joker', 'reviewer'):
+            continue
+        n = row.get('review_parallel') if role == 'joker' else row.get('parallel')
+        if isinstance(n, int) and (not isinstance(n, bool)) and (n > 1):
+            out[str(row.get('id'))] = n
+    return out
+
+def _pace_part(v, n):
+    one = _one(Fraction(v).limit_denominator(1000))
+    return one if n <= 1 else '%s × %d' % (one, n)
+
 def _swatch(cls):
     return '<svg width="22" height="10" aria-hidden="true"><line class="%s" x1="1" y1="5" x2="21" y2="5"/></svg>' % cls
 
@@ -298,8 +313,9 @@ def _key(ch, ghost=None):
 
 def target_sentence(ch):
     t = ch['target']
-    pace = ch['review_pace']
-    total = sum((Fraction(v).limit_denominator(1000) for _r, v in pace))
+    sessions = ch.get('review_sessions') or {}
+    pace = [(r, v, sessions.get(r, 1)) for r, v in ch['review_pace']]
+    total = sum((Fraction(v).limit_denominator(1000) * n for _r, v, n in pace))
     per_day = None
     out = ''
     if t:
@@ -308,8 +324,10 @@ def target_sentence(ch):
         per_day = team / ch['wd']
         out = 'The target is %s a week each: %s a week for %s, %s reviews a day.' % (num(t), _one(team), plural(n, 'writer') if n else 'the team', _one(per_day))
         if pace:
-            parts = ' + '.join((_one(Fraction(v).limit_denominator(1000)) for _r, v in pace))
-            out += ' The team reviews %s a day%s.' % (_one(total), ' (%s)' % parts if len(pace) > 1 else '')
+            parts = ' + '.join((_pace_part(v, n) for _r, v, n in pace))
+            out += ' The team reviews %s a day%s.' % (_one(total), ' (%s)' % parts if len(pace) > 1 or pace[0][2] > 1 else '')
+            if any((n > 1 for _r, _v, n in pace)):
+                out += ' A × N is N sessions at once: forced, above the 1 each pace was measured with.'
             if total < per_day:
                 out += ' That is %s a day short.' % _one(per_day - total)
             if ch.get('free_writers'):

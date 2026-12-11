@@ -27,13 +27,22 @@ IMPORTANCE_NAMES = {'lowest': 0.25, 'low': 0.5, 'medium': 1, 'high': 2, 'highest
 ORDER_TERMS = ('started', 'float', 'float_band', 'unlock_hours', 'unlock_now', 'importance', 'due_slack', 'age', 'size', 'key')
 DEFAULT_ORDER = ['started', 'float_band', 'unlock_hours', 'unlock_now', 'importance', 'due_slack', 'age', 'size', 'key']
 THREE_POINT = {'review_hours': ({'low': 0.5, 'typical': 1, 'high': 3}, True), 'merge_wait_hours': ({'low': 0.5, 'typical': 2, 'high': 12}, True), 'estimate_factor': ({'low': 0.8, 'typical': 1, 'high': 2}, False), 'fix_share': ({'low': 0.05, 'typical': 0.2, 'high': 0.6}, True), 'answer_wait_hours': ({'low': 1, 'typical': 4, 'high': 16}, True)}
-PARAMETER_NAMES = ('start', 'hours_per_day', 'day_start', 'working_days', 'holidays', 'time_zone_label', 'developers', 'in_hand', 'reviewers', 'review_hours', 'merge_wait_hours', 'estimate_factor', 'return_chance', 'return_again', 'max_returns', 'fix_share', 'answer_chance', 'answer_wait_hours', 'unplanned_off_chance', 'parts_start', 'review_needs_whole', 'review_order', 'review_wait_limit_days', 'near_critical_hours', 'order', 'float_bands_days', 'importance_names', 'seed', 'runs', 'percentiles', 'split_above_lines', 'max_parts', 'lines_per_hour', 'start_when', 'target_per_week', 'pace_spread', 'hand_out', 'pace_history', 'pace_weeks', 'review_target_per_week', 'writers_review', 'writers_review_pace')
+PARAMETER_NAMES = ('start', 'hours_per_day', 'day_start', 'working_days', 'holidays', 'time_zone_label', 'developers', 'in_hand', 'reviewers', 'review_hours', 'merge_wait_hours', 'estimate_factor', 'return_chance', 'return_again', 'max_returns', 'fix_share', 'answer_chance', 'answer_wait_hours', 'unplanned_off_chance', 'parts_start', 'review_needs_whole', 'review_order', 'review_wait_limit_days', 'near_critical_hours', 'order', 'float_bands_days', 'importance_names', 'seed', 'runs', 'percentiles', 'split_above_lines', 'max_parts', 'lines_per_hour', 'start_when', 'target_per_week', 'pace_spread', 'hand_out', 'pace_history', 'pace_weeks', 'review_target_per_week', 'writers_review', 'writers_review_pace', 'review_own', 'order_search', 'search_tries')
 REVIEW_ORDERS = ('first_come', 'frees_most')
 PACE_SPREAD = {'low': 0.8, 'typical': 1, 'high': 1.25}
-QUIET_DEFAULTS = {'review_order': 'first_come', 'review_wait_limit_days': 20, 'start_when': 'merged', 'target_per_week': None, 'pace_spread': PACE_SPREAD, 'hand_out': None, 'pace_history': None, 'pace_weeks': 1, 'review_target_per_week': None, 'writers_review': False, 'writers_review_pace': None}
+QUIET_DEFAULTS = {'review_order': 'first_come', 'review_wait_limit_days': 20, 'start_when': 'merged', 'target_per_week': None, 'pace_spread': PACE_SPREAD, 'hand_out': None, 'pace_history': None, 'pace_weeks': 1, 'review_target_per_week': None, 'writers_review': False, 'writers_review_pace': None, 'review_own': 'when_needed', 'order_search': 'rules', 'search_tries': None}
 START_WHEN = ('merged', 'written')
-HAND_OUT = ('free', 'earliest', 'areas')
-PERSON_FIELDS = ('id', 'kind', 'tracks', 'hours_per_day', 'days_off', 'speed', 'in_hand', 'velocity')
+HAND_OUT = ('free', 'earliest', 'areas', 'longest')
+WRITERS_REVIEW_TOGETHER = 'together'
+REVIEW_OWN = ('when_needed', 'never')
+ORDER_SEARCH = ('rules', 'search')
+PERSON_FIELDS = ('id', 'kind', 'tracks', 'hours_per_day', 'days_off', 'speed', 'in_hand', 'velocity', 'parallel', 'review_parallel')
+PERSON_KNOWN = frozenset(PERSON_FIELDS + ('first',))
+PARALLEL_MOST = 20
+HOURS_MOST = 100000
+VELOCITY_LEAST = 0.001
+VELOCITY_MOST = 100000
+SEARCH_TRIES_MOST = 100000
 _RUNS = re.compile('[0-9]+|[^0-9]+')
 _DATE = re.compile('^\\d{4}-\\d{2}-\\d{2}$')
 _CLOCK = re.compile('^(\\d{1,2}):(\\d{2})\\s*([AaPp][Mm])$')
@@ -95,6 +104,18 @@ def _not_negative(value, field):
     n = _number(value, field)
     if n < 0:
         raise _Bad('%s "%s" must be 0 or more.' % (field, _show(value)))
+    return n
+
+def _hours_size(value, field, reader):
+    n = reader(value, field)
+    if n > HOURS_MOST:
+        raise _Bad('%s "%s" is more than %s hours; no plan can hold a task that long.' % (field, _show(value), '{:,}'.format(HOURS_MOST)))
+    return n
+
+def _pace(value, field):
+    n = _positive(value, field)
+    if n < VELOCITY_LEAST or n > VELOCITY_MOST:
+        raise _Bad('%s "%s" must be from %s to %s a working day.' % (field, _show(value), VELOCITY_LEAST, '{:,}'.format(VELOCITY_MOST)))
     return n
 
 def _text(value, field):
@@ -206,10 +227,10 @@ def _task(raw, where, from_csv, unknown, problems):
             t[name] = None
     field('title', lambda v: _text(v, 'title') or '')
     field('state', lambda v: _state(v, 'state', STATES))
-    field('estimate_hours', lambda v: None if v is None else _not_negative(v, 'estimate_hours'))
+    field('estimate_hours', lambda v: None if v is None else _hours_size(v, 'estimate_hours', _not_negative))
     field('estimate_lines', lambda v: None if v is None else _integer(v, 'estimate_lines', 0))
-    field('low_hours', lambda v: None if v is None else _positive(v, 'low_hours'))
-    field('high_hours', lambda v: None if v is None else _positive(v, 'high_hours'))
+    field('low_hours', lambda v: None if v is None else _hours_size(v, 'low_hours', _positive))
+    field('high_hours', lambda v: None if v is None else _hours_size(v, 'high_hours', _positive))
     field('depends_on', lambda v: _key_list(v, 'depends_on'))
     field('track', lambda v: _text(v, 'track'))
     field('assignee', lambda v: _text(v, 'assignee'))
@@ -269,7 +290,7 @@ def _parts(value, from_csv, key, unknown):
                     unknown.setdefault('parts.' + name, []).append(key)
             if part.get('estimate_hours') is None:
                 raise _Bad('part %d has no estimate_hours.' % i)
-            out.append({'title': _text(part.get('title'), 'part %d title' % i) or '', 'estimate_hours': _not_negative(part['estimate_hours'], 'part %d estimate_hours' % i), 'state': _state(part.get('state'), 'part %d state' % i, PART_STATES), 'done_pct': 0 if part.get('done_pct') is None else _between(part['done_pct'], 'part %d done_pct' % i, 0, 100)})
+            out.append({'title': _text(part.get('title'), 'part %d title' % i) or '', 'estimate_hours': _hours_size(part['estimate_hours'], 'part %d estimate_hours' % i, _not_negative), 'state': _state(part.get('state'), 'part %d state' % i, PART_STATES), 'done_pct': 0 if part.get('done_pct') is None else _between(part['done_pct'], 'part %d done_pct' % i, 0, 100)})
         return out
     return _integer(value, 'parts', 1)
 
@@ -404,13 +425,16 @@ def _three_point(value, name, zero_ok):
         raise _Bad('%s must be above 0.' % name)
     return {'low': low, 'typical': typical, 'high': high}
 
-def _person(raw, label, number, project_hours):
+def _person(raw, label, number, project_hours, strange=None):
     if not isinstance(raw, dict):
         raise _Bad('%s number %d is not an object.' % (label, number))
     pid = _text(raw.get('id'), 'id')
     if not pid:
         raise _Bad('%s number %d has no id.' % (label, number))
     who = '%s "%s"' % (label, pid)
+    names = sorted((str(name) for name in raw if name not in PERSON_KNOWN))
+    if names and strange is not None:
+        strange.append((label, pid, names))
     try:
         kind = raw.get('kind') or 'person'
         if kind not in ('person', 'automatic'):
@@ -425,12 +449,20 @@ def _person(raw, label, number, project_hours):
         days_off = sorted(set((_date_text(d, 'days_off') for d in _list(raw.get('days_off'), 'days_off'))))
         speed = 1 if raw.get('speed') is None else _positive(raw['speed'], 'speed')
         in_hand = None if raw.get('in_hand') is None else _integer(raw['in_hand'], 'in_hand', 1)
-        velocity = None if raw.get('velocity') is None else _positive(raw['velocity'], 'velocity')
+        velocity = None if raw.get('velocity') is None else _pace(raw['velocity'], 'velocity')
         if velocity is not None and raw.get('speed') is not None and (raw['speed'] != 1):
             raise _Bad('give speed or velocity, not both: velocity already says how fast they are.')
         first = raw.get('first')
         if first is not None and (label != 'Reviewer' or first not in ('review', 'write')):
             raise _Bad('first "%s" is not one of: review, write (a reviewer who also writes only).' % _show(first))
+        places = {}
+        for name in ('parallel', 'review_parallel'):
+            if raw.get(name) is not None:
+                places[name] = _integer(raw[name], name, 1)
+                if places[name] > PARALLEL_MOST:
+                    raise _Bad('%s %s is more than %d sessions at once.' % (name, places[name], PARALLEL_MOST))
+        if label == 'Reviewer' and 'review_parallel' in places:
+            raise _Bad("review_parallel belongs to a developer who reviews by the setting writers_review; a reviewer's own sessions at once are their parallel.")
     except _Bad as e:
         raise _Bad('%s: %s' % (who, e))
     out = {'id': pid, 'kind': kind, 'tracks': sorted(set(tracks), key=natural_key), 'hours_per_day': hours, 'days_off': days_off, 'speed': speed, 'in_hand': in_hand}
@@ -438,15 +470,22 @@ def _person(raw, label, number, project_hours):
         out['velocity'] = velocity
     if first is not None:
         out['first'] = first
+    for name, n in places.items():
+        if n != 1:
+            out[name] = n
     return out
 
-def _people(value, label, project_hours):
-    out = [_person(raw, label, i, project_hours) for i, raw in enumerate(value, 1)]
+def _people(value, label, project_hours, strange=None):
+    out = [_person(raw, label, i, project_hours, strange) for i, raw in enumerate(value, 1)]
     seen = set()
+    spelt = {}
     for person in out:
         if person['id'] in seen:
             raise _Bad('%s "%s" appears more than once.' % (label, person['id']))
         seen.add(person['id'])
+        other = spelt.setdefault(person['id'].casefold(), person['id'])
+        if other != person['id']:
+            raise _Bad('%ss "%s" and "%s" differ only in upper and lower case; give each person one spelling.' % (label, other, person['id']))
     return sorted(out, key=lambda p: natural_key(p['id']))
 
 def _list(value, name):
@@ -499,8 +538,16 @@ def load_parameters(data):
     read('time_zone_label', '', lambda v: _text(v, 'time_zone_label') or '')
     read('in_hand', 1, lambda v: _integer(v, 'in_hand', 1))
     hours = p['hours_per_day']
-    read('developers', 1, lambda v: _developers(v, hours))
-    read('reviewers', None, lambda v: _reviewers(v, hours))
+    strange = []
+    read('developers', 1, lambda v: _developers(v, hours, strange))
+    read('reviewers', None, lambda v: _reviewers(v, hours, strange))
+    for label, pid, names in strange:
+        problems.append(problem('warning', 'W_UNKNOWN_PERSON_FIELD', [], '%s "%s": the field%s %s %s not known and %s not used.' % (label, pid, '' if len(names) == 1 else 's', ', '.join(('"%s"' % n for n in names)), 'is' if len(names) == 1 else 'are', 'is' if len(names) == 1 else 'are')))
+    if isinstance(p['developers'], list) and isinstance(p['reviewers'], list):
+        both = {r['id'] for r in p['reviewers']}
+        for d in p['developers']:
+            if d.get('review_parallel') is not None and d['id'] in both:
+                bad('developers', 'Developer "%s": review_parallel is for a writer who reviews by the setting writers_review; %s is also a reviewer, so give it as parallel on their reviewer entry.' % (d['id'], d['id']))
     for name, (default, zero_ok) in THREE_POINT.items():
         read(name, dict(default), lambda v, n=name, z=zero_ok: _three_point(v, n, z))
     read('return_chance', 0.25, lambda v: _between(v, 'return_chance', 0, 1))
@@ -513,7 +560,11 @@ def load_parameters(data):
     read('review_order', 'first_come', _review_order)
     read('review_wait_limit_days', 20, lambda v: _integer(v, 'review_wait_limit_days', 1))
     read('near_critical_hours', hours, lambda v: _not_negative(v, 'near_critical_hours'))
+    if isinstance(raw.get('order'), str) and raw['order'].strip() in ORDER_SEARCH:
+        raw = dict(raw, order=None, order_search=raw.get('order_search') or raw['order'].strip())
     read('order', list(DEFAULT_ORDER), _order)
+    read('order_search', 'rules', _order_search)
+    read('search_tries', None, lambda v: _between(_integer(v, 'search_tries', 0), 'search_tries', 0, SEARCH_TRIES_MOST))
     read('float_bands_days', [0, 1, 3, 10], _bands)
     read('importance_names', dict(IMPORTANCE_NAMES), _importance_names)
     read('seed', 1, lambda v: _integer(v, 'seed', 0))
@@ -529,8 +580,9 @@ def load_parameters(data):
     read('hand_out', None, _hand_out)
     read('pace_history', None, _pace_history)
     read('pace_weeks', 1, lambda v: _integer(v, 'pace_weeks', 1))
-    read('writers_review', False, lambda v: _flag(v, 'writers_review'))
-    read('writers_review_pace', None, lambda v: _positive(v, 'writers_review_pace'))
+    read('writers_review', False, _writers_review)
+    read('writers_review_pace', None, lambda v: _pace(v, 'writers_review_pace'))
+    read('review_own', 'when_needed', _review_own)
     return (p, problems)
 PACE_KINDS = ('written', 'reviewed')
 
@@ -591,6 +643,23 @@ def _hand_out(value):
         raise _Bad('"%s" is not one of: %s.' % (_show(value), ', '.join(HAND_OUT)))
     return value
 
+def _writers_review(value):
+    if value == WRITERS_REVIEW_TOGETHER:
+        return value
+    if not isinstance(value, bool):
+        raise _Bad('"%s" is not one of: false, true (a writer reviews when they have nothing to write), "together" (the writers review each other\'s work while they write).' % _show(value))
+    return value
+
+def _review_own(value):
+    if value not in REVIEW_OWN:
+        raise _Bad('"%s" is not one of: when_needed (a person reviews their own task only when nobody else may), never (another person always reviews it).' % _show(value))
+    return value
+
+def _order_search(value):
+    if value not in ORDER_SEARCH:
+        raise _Bad('"%s" is not one of: rules (the order the order rules give), search (the best order a search finds).' % _show(value))
+    return value
+
 def _working_days(value):
     days = []
     for d in _list(value, 'working_days'):
@@ -602,7 +671,7 @@ def _working_days(value):
         raise _Bad('at least one working day is needed.')
     return [d for d in WEEKDAY_NAMES if d in days]
 
-def _developers(value, hours):
+def _developers(value, hours, strange=None):
     if isinstance(value, dict):
         if not value:
             raise _Bad('the map of tracks is empty.')
@@ -618,14 +687,14 @@ def _developers(value, hours):
     if isinstance(value, list):
         if not value:
             raise _Bad('the list of developers is empty.')
-        return _people(value, 'Developer', hours)
+        return _people(value, 'Developer', hours, strange)
     return _integer(value, 'developers', 1)
 
-def _reviewers(value, hours):
+def _reviewers(value, hours, strange=None):
     if isinstance(value, list):
         if not value:
             raise _Bad('the list of reviewers is empty (leave it out for no limit).')
-        return _people(value, 'Reviewer', hours)
+        return _people(value, 'Reviewer', hours, strange)
     return _integer(value, 'reviewers', 1)
 
 def _flag(value, field):

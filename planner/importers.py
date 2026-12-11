@@ -10,9 +10,10 @@
 #
 # You should have received a copy of the GNU Affero General Public License along with this
 # program. If not, see <https://www.gnu.org/licenses/>.
+import math
 import re
 from datetime import datetime, timedelta
-from .shapes import natural_key, parse_start
+from .shapes import HOURS_MOST, natural_key, parse_start
 from .text_core import plural
 TRACKER_STATUS = {'To Do': 'waiting', 'Backlog': 'waiting', 'Selected for Development': 'waiting', 'In Progress': 'mine', 'In Review': 'with_reviewer', 'Changes Requested': 'returned', 'Done': 'closed', 'Closed': 'closed', 'Cancelled': 'cancelled', "Won't Do": 'cancelled'}
 FINISHED_STATUS = ('Done', 'Closed')
@@ -321,6 +322,13 @@ _LINK = re.compile('^(Inward|Outward) issue link \\((.+)\\)$')
 STATUS_WORDS = {'done': 'closed', 'started': 'mine', 'review': 'with_reviewer', 'sent back': 'returned', 'not started': 'waiting', 'cancelled': 'cancelled'}
 STATE_SAID = {'closed': 'done', 'cancelled': 'cancelled', 'mine': 'started', 'waiting': 'not started', 'with_reviewer': 'in review', 'returned': 'sent back', 'accepted': 'accepted'}
 
+class Unreadable(ValueError):
+    pass
+
+def status_key(name):
+    return ' '.join((name or '').split()).lower()
+_TRACKER_KEYS = {status_key(name): state for name, state in TRACKER_STATUS.items()}
+
 def status_mapping(values):
     out = {}
     for value in values or []:
@@ -330,19 +338,20 @@ def status_mapping(values):
             raise ValueError('--status "%s" needs the form "NAME=STATE", such as "Code Review=review".' % value)
         if word not in STATUS_WORDS:
             raise ValueError('--status "%s": "%s" is not a state this knows; use one of %s.' % (value, word, ', '.join(sorted(STATUS_WORDS))))
-        out[name.lower()] = STATUS_WORDS[word]
+        out[status_key(name)] = STATUS_WORDS[word]
     return out
 
 def _jira_state(status, category, mapped=None):
-    if mapped and status.strip().lower() in mapped:
-        return (mapped[status.strip().lower()], 'mapped')
+    name = status_key(status)
+    if mapped and name in mapped:
+        return (mapped[name], 'mapped')
     if category and category.strip().lower() in JIRA_CATEGORY:
         return (JIRA_CATEGORY[category.strip().lower()], 'category')
-    if status in TRACKER_STATUS:
-        return (TRACKER_STATUS[status], 'name')
+    if name in _TRACKER_KEYS:
+        return (_TRACKER_KEYS[name], 'name')
     return ('waiting', 'unknown')
 
-def _hours(cell, unit_hours):
+def _hours(cell, unit_hours, key=None):
     cell = (cell or '').strip()
     if not cell:
         return None
@@ -350,17 +359,22 @@ def _hours(cell, unit_hours):
         value = float(cell)
     except ValueError:
         return None
+    if not math.isfinite(value):
+        raise Unreadable('%s has the estimate "%s", which is not a number of seconds or points.' % (key or 'A task', cell))
     if value <= 0:
         return None
     hours = value * unit_hours
+    if not math.isfinite(hours) or hours > HOURS_MOST:
+        raise Unreadable('%s has the estimate "%s", which is more than %s hours; no plan can hold a task that long.' % (key or 'A task', cell, '{:,}'.format(HOURS_MOST)))
     return int(hours) if hours == int(hours) else round(hours, 2)
 AREA_COLUMNS = {'parent': ['Parent summary', 'Parent Summary', 'Parent key', 'Parent Key', 'Parent', 'Parent id', 'Parent Id'], 'component': ['Component/s', 'Components', 'Component'], 'label': ['Labels', 'Label']}
 
 def from_jira_csv(rows, link='Blocks', hours_per_point=None, keep_epics=False, statuses=None, area=None):
     if area is not None and area not in AREA_COLUMNS:
         raise ValueError('area "%s" is not one of: %s.' % (area, ', '.join(sorted(AREA_COLUMNS))))
-    if not rows:
-        return ([], ['The file is empty.'], [])
+    if not rows or not any((c.strip() for row in rows for c in row)):
+        raise Unreadable('The file is empty, so there is nothing to plan.')
+    rows = [row for row in rows if any((c.strip() for c in row))]
     head = [h.strip().lstrip('\ufeff') for h in rows[0]]
 
     def cols(name):
@@ -373,7 +387,11 @@ def from_jira_csv(rows, link='Blocks', hours_per_point=None, keep_epics=False, s
                     return row[i].strip()
         return ''
     if not cols('Issue key'):
-        return ([], ['The file has no "Issue key" column, so it is not a tracker export this can read. Its columns are: %s.' % ', '.join(head[:12])], [])
+        hint = ''
+        for mark, word in ((';', 'semicolons'), ('\t', 'tabs')):
+            if len(head) == 1 and 'Issue key' in [h.strip() for h in head[0].split(mark)]:
+                hint = ' It looks separated by %s; export it separated by commas.' % word
+        raise Unreadable('The file has no "Issue key" column, so it is not a tracker export this can read.%s Its columns are: %s.' % (hint, ', '.join(head[:12])))
     links = {}
     for i, h in enumerate(head):
         m = _LINK.match(h)
@@ -387,7 +405,7 @@ def from_jira_csv(rows, link='Blocks', hours_per_point=None, keep_epics=False, s
         if not any((c.strip() for c in row)):
             continue
         key = first(row, ['Issue key'])
-        if not key:
+        if not key or key == 'Issue key':
             continue
         kind = first(row, ['Issue Type'])
         if kind.lower() == 'epic' and (not keep_epics):
@@ -400,11 +418,11 @@ def from_jira_csv(rows, link='Blocks', hours_per_point=None, keep_epics=False, s
         if how == 'unknown':
             unknown[status or '(no status)'] = unknown.get(status or '(no status)', 0) + 1
         task = {'key': key, 'title': first(row, ['Summary']) or key, 'state': state}
-        size = _hours(first(row, ['Original Estimate', 'Σ Original Estimate']), 1 / 3600.0)
+        size = _hours(first(row, ['Original Estimate', 'Σ Original Estimate']), 1 / 3600.0, key)
         if size is None:
-            size = _hours(first(row, ['Remaining Estimate', 'Σ Remaining Estimate']), 1 / 3600.0)
+            size = _hours(first(row, ['Remaining Estimate', 'Σ Remaining Estimate']), 1 / 3600.0, key)
         if size is None and hours_per_point:
-            size = _hours(first(row, JIRA_POINTS), float(hours_per_point))
+            size = _hours(first(row, JIRA_POINTS), float(hours_per_point), key)
         if size is not None:
             task['estimate_hours'] = size
         elif state not in ('closed', 'cancelled'):
@@ -423,6 +441,8 @@ def from_jira_csv(rows, link='Blocks', hours_per_point=None, keep_epics=False, s
         states[state] = states.get(state, 0) + 1
         tasks.append(task)
         by_key[key] = (task, row)
+    if not tasks and (not epics):
+        raise Unreadable('The file has its header but no task under it, so there is nothing to plan.')
     used = 0
     for key, (task, row) in by_key.items():
         for side in ('Inward', 'Outward'):

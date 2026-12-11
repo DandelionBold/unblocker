@@ -28,15 +28,21 @@ def _percent(part, whole):
 def _days(minutes, axis):
     return _day_words(days_text(minutes, axis))
 
-def bottlenecks(graph, cpm_result, schedule, params, tasks=None, scores=None, simulation=None):
+def bottlenecks(graph, cpm_result, schedule, params, tasks=None, scores=None, simulation=None, order=None):
     if scores is None:
         scores = score_terms(graph, cpm_result, params)
+    if order is None and params.get('order_search') == 'search':
+        order = laid_order(schedule)
     stages = _stages(graph, schedule, simulation)
     end_now = schedule['end']['minute']
     fix = None
     if tasks is not None:
-        fix = _fix(graph, params, tasks, stages[0], end_now)
-    return {'tasks': _tasks(graph, cpm_result, scores), 'stages': stages, 'fix': fix, 'people': _people(schedule), 'blockers': _blockers(graph, cpm_result, params, tasks, end_now)}
+        fix = _fix(graph, params, tasks, stages[0], end_now, order)
+    return {'tasks': _tasks(graph, cpm_result, scores), 'stages': stages, 'fix': fix, 'people': _people(schedule), 'blockers': _blockers(graph, cpm_result, params, tasks, end_now, order)}
+
+def laid_order(schedule):
+    rows = schedule.get('tasks') or {}
+    return sorted(rows, key=lambda k: (rows[k]['rank'], natural_key(k)))
 
 def _tasks(graph, cpm_result, scores):
     paths = count_paths(graph)
@@ -139,14 +145,14 @@ def _candidates(graph, params):
             out.append(({'slip_blocker': k, 'days': -(info[k]['release'] // D)}, '%s ready now' % k))
     return out
 
-def _end_after(tasks, params, changes):
+def _end_after(tasks, params, changes, order=None):
     new_tasks, new_params, problems, _ = apply_changes(tasks, params, changes)
     if any((p['level'] == 'error' for p in problems)):
         return None
-    plan = plain_plan(new_tasks, new_params)
+    plan = plain_plan(new_tasks, new_params, order)
     return plan['schedule']['end']['minute'] if plan['ok'] else None
 
-def _fix(graph, params, tasks, top, end_now):
+def _fix(graph, params, tasks, top, end_now, order=None):
     axis = graph['axis']
     out = {'stage': top['stage'], 'change': None, 'change_text': None, 'gain': 0, 'gain_days': '0', 'end': end_now, 'end_text': finish_text(axis, end_now), 'tried': [], 'text': ''}
     if top['cost'] <= 0:
@@ -157,7 +163,7 @@ def _fix(graph, params, tasks, top, end_now):
         return out
     best = None
     for change, label in _candidates(graph, params):
-        end = _end_after(tasks, params, [change])
+        end = _end_after(tasks, params, [change], order)
         if end is None:
             continue
         gain = end_now - end
@@ -182,14 +188,14 @@ def _people(schedule):
         return out
     return {'developers': rows(schedule['developers'], 'work'), 'reviewers': rows(schedule['reviewers'], 'reviews')}
 
-def _blockers(graph, cpm_result, params, tasks, end_now):
+def _blockers(graph, cpm_result, params, tasks, end_now, order=None):
     axis = graph['axis']
     out = []
     for k, b in cpm_result['blockers'].items():
         row = {'key': k, 'release': b['release'], 'release_text': start_text(axis, b['release']), 'blocks': b['blocks'], 'slack': b['slack'], 'slack_text': b['slack_text'], 'cost_1': None, 'cost_1_days': None, 'cost_5': None, 'cost_5_days': None, 'text': ''}
         if tasks is not None and b['blocks']:
-            one = _end_after(tasks, params, [{'slip_blocker': k, 'days': 1}])
-            five = _end_after(tasks, params, [{'slip_blocker': k, 'days': 5}])
+            one = _end_after(tasks, params, [{'slip_blocker': k, 'days': 1}], order)
+            five = _end_after(tasks, params, [{'slip_blocker': k, 'days': 5}], order)
             if one is not None and five is not None:
                 row['cost_1'] = one - end_now
                 row['cost_1_days'] = days_text(one - end_now, axis)
